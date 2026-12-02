@@ -4,13 +4,111 @@
  */
 import qrcode from 'qrcode-generator';
 import type { PairingOptions } from './pair.js';
-import type { WalletOption } from './wallets.js';
+import { isLocalDesktop, type WalletOption } from './wallets.js';
 import { metanetOffered, metanetOption, METANET_NOTE } from './metanet.js';
-import { GET_URL, WEB_WALLET_URL, markSvg } from './element.js';
-import { chooserOrder, hasBwalletX, isPresentBwalletX, otherDetected } from './choice.js';
+import { GET_URL, markSvg } from './element.js';
+import { chooserOrder, isPresentBwalletX, substrateOf } from './choice.js';
 import { isTouchDevice } from './device.js';
 
 export { isTouchDevice };
+
+/**
+ * (Unreleased) The ways to connect bWalletX, shown as ONE sheet when no wallet answered at once (owner, 2 Dec 2026).
+ *   - 'app'       phone: open the bWalletX app on this phone (after Connect it brings the user back to this page);
+ *   - 'web'       the web wallet, web.bwalletx.com, opened on this request;
+ *   - 'get'       phone: get bWalletX;
+ *   - 'phone'     computer: scan a QR with the bWalletX app on a phone;
+ *   - 'extension' computer: the Chrome extension (installed: use it; not installed: install it);
+ *   - 'desktop'   computer: a desktop wallet that answered on this computer (only when one was found, e.g. with
+ *                 discoverWallets({ probeLocal: true }), which is opt-in: Chrome asks for local network access).
+ * Other BRC-100 wallets sit under a quiet "Other wallets" link, never in this list. HandCash is never a default.
+ */
+export type ConnectWay = 'app' | 'web' | 'get' | 'phone' | 'extension' | 'desktop';
+
+/** The ways for this device, in the default order. */
+export function connectWays(o: { touch: boolean; desktopFound?: boolean }): ConnectWay[] {
+  return o.touch ? ['app', 'web', 'get'] : ['phone', 'extension', 'web', ...(o.desktopFound ? (['desktop'] as const) : [])];
+}
+
+/** The last way used on this device goes first; the rest keep their order. */
+export function orderConnectWays(ways: readonly ConnectWay[], remembered: ConnectWay | null): ConnectWay[] {
+  if (!remembered || !ways.includes(remembered)) return [...ways];
+  return [remembered, ...ways.filter((w) => w !== remembered)];
+}
+
+/** localStorage key for the last way used on this device (per origin, as localStorage is). */
+export const CONNECT_WAY_KEY = 'bwalletx.connect.way';
+const REMEMBERED_WAYS: readonly ConnectWay[] = ['app', 'web', 'phone', 'extension', 'desktop'];
+type KV = Pick<Storage, 'getItem' | 'setItem'>;
+const localKv = (): KV | null => {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+
+export function rememberedConnectWay(kv: KV | null = localKv()): ConnectWay | null {
+  try {
+    const v = kv?.getItem(CONNECT_WAY_KEY) ?? null;
+    return v && (REMEMBERED_WAYS as readonly string[]).includes(v) ? (v as ConnectWay) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberConnectWay(way: ConnectWay, kv: KV | null = localKv()): void {
+  if (!REMEMBERED_WAYS.includes(way)) return;
+  try {
+    kv?.setItem(CONNECT_WAY_KEY, way);
+  } catch {
+    /* private mode: nothing remembered, nothing breaks */
+  }
+}
+
+/** Where "Browser extension" sends someone who hasn't installed it. */
+export const EXTENSION_URL = 'https://bwalletx.com/extension';
+/** The web wallet's own entry for a pairing link (bWalletX src/mobile/pair/links.ts reads `bwxpair=1`). */
+export const WEB_WALLET_PAIR_URL = 'https://web.bwalletx.com/m/settings';
+
+function pairQuery(link: string): string | null {
+  try {
+    const u = new URL(link);
+    return u.protocol === 'https:' && u.pathname === '/pair' ? u.searchParams.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The link that opens the bWalletX app on this phone for a pairing link (https://www.bwallet.space/pair?…).
+ * Android: an intent for bwalletx://pair?… with the https link as the fallback, so it opens the app whether or not
+ * Android verified the https app link (an unverified one opens the bwallet.space web page instead), and a phone
+ * without the app gets that page (web wallet, Get bWallet). Elsewhere: the https link, a universal link on iOS
+ * (bwalletx:// would show Safari's "address is invalid" error when the app isn't installed).
+ */
+export function appPairHref(link: string, ua = typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : ''): string {
+  const q = pairQuery(link);
+  if (!q || !/Android/i.test(ua)) return link;
+  return `intent://pair?${q}#Intent;scheme=bwalletx;S.browser_fallback_url=${encodeURIComponent(link)};end`;
+}
+
+/** The web wallet opened on this pairing request: no copy and paste. */
+export function webWalletPairUrl(link: string): string {
+  const q = pairQuery(link);
+  return q ? `${WEB_WALLET_PAIR_URL}?bwxpair=1&${q}` : WEB_WALLET_PAIR_URL;
+}
+
+/**
+ * How the next pairing link is shown, set by the sheet when the user picks a pairing way ('phone' → QR, 'app' → open
+ * the app, 'web' → the web wallet) and taken by pairingModal's onLink. One pairing option serves all three.
+ */
+let nextVia: 'qr' | 'app' | 'web' | null = null;
+const takeVia = () => {
+  const v = nextVia;
+  nextVia = null;
+  return v;
+};
 
 const CSS = `
 .bwx-ov{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -44,6 +142,8 @@ a.bwx-btn.bwx-opt{display:flex;text-align:left}
 .bwx-primary .bwx-tag{color:rgba(0,0,0,.6)}
 .bwx-sep{font-size:12px;color:#8d866f;margin:6px 2px 0}
 .bwx-foot{font-size:12px;color:#8d866f;margin:12px 0 0}
+.bwx-lnk{display:block;margin:12px auto 0;background:none;border:0;color:#8d866f;font:inherit;font-size:13px;text-decoration:underline;cursor:pointer}
+.bwx-lnk:hover{color:#e8c766}
 `;
 
 function mount(): { root: HTMLDivElement; box: HTMLDivElement; close: () => void } {
@@ -84,7 +184,7 @@ export interface PairingModalOptions {
    * page behind it explains what to do when the app is not installed. Default 'auto': 'app' on touch
    * devices, 'qr' elsewhere.
    */
-  mode?: 'auto' | 'qr' | 'app';
+  mode?: 'auto' | 'qr' | 'app' | 'web';
   /** Called when the user closes the modal (the pairing is then aborted). */
   onCancel?: () => void;
 }
@@ -98,6 +198,7 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
   const ac = new AbortController();
   let ui: ReturnType<typeof mount> | null = null;
   let codeEl: HTMLDivElement | null = null;
+  let shownVia: 'qr' | 'app' | 'web' | null = null;
   const close = () => {
     ui?.close();
     ui = null;
@@ -105,7 +206,7 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
   ac.signal.addEventListener('abort', close);
   // 0.9.0, same phone: ask bWalletX to send the user back to this page after Connect (it can't otherwise: Safari and
   // Chrome never come back on their own), and say which browser to return to.
-  const sameDevice = o.mode === 'app' || ((o.mode ?? 'auto') === 'auto' && isTouchDevice());
+  const sameDevice = o.mode === 'app' || ((o.mode ?? 'auto') !== 'qr' && isTouchDevice());
   // origin + path only: a query (OAuth codes, tokens) or fragment never goes into a pairing link (review 22 Nov 2026).
   const here = typeof location !== 'undefined' ? `${location.origin}${location.pathname}` : '';
   return {
@@ -115,7 +216,7 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
     onPaired() {
       // Connected. With an older bWalletX the sign-in is a second approval there: say so, and offer the way back.
       const p = ui?.box.querySelector('p');
-      if (!p || !sameDevice) return;
+      if (!p || !sameDevice || shownVia !== 'app') return;
       p.textContent = 'Connected. If bWalletX asks you to approve the sign-in, approve it there, then come back to this page.';
       const stack = ui?.box.querySelector('.bwx-stack');
       const open = stack?.querySelector('a.bwx-primary') as HTMLAnchorElement | null;
@@ -129,7 +230,11 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
       if (typeof document === 'undefined') return;
       close();
       ui = mount();
-      const app = o.mode === 'app' || ((o.mode ?? 'auto') === 'auto' && isTouchDevice());
+      // The sheet's pick wins for this link; then the mode; 'auto' is the app on a phone, the QR elsewhere.
+      const picked = takeVia();
+      const via = picked ?? (o.mode === 'app' || o.mode === 'web' || o.mode === 'qr' ? o.mode : isTouchDevice() ? 'app' : 'qr');
+      shownVia = via;
+      const app = via === 'app';
       const h = el('h2', '', o.title ?? 'Connect bWalletX');
       const cancel = el('button', 'bwx-btn', 'Cancel');
       cancel.onclick = () => {
@@ -141,18 +246,31 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
       if (app) {
         // Same device: no QR to scan. The link opens the bWalletX app (universal link); approve there,
         // then come back to this tab, which is still waiting on the pairing channel.
-        const p = el('p', '', 'Open bWalletX, approve, then come back to this page.');
+        const p = el('p', '', 'Open bWalletX and approve. It brings you back to this page.');
         const stack = el('div', 'bwx-stack');
         const open = el('a', 'bwx-btn bwx-primary', 'Open bWalletX');
-        open.href = link;
+        open.href = appPairHref(link);
         open.rel = 'noopener';
-        const web = el('button', 'bwx-btn', 'Use web.bwalletx.com instead');
-        web.onclick = () => {
-          void navigator.clipboard?.writeText(link).catch(() => undefined);
-          window.open(WEB_WALLET_URL, '_blank', 'noopener');
-          p.textContent = 'Link copied. In web.bwalletx.com tap Connect and paste it, then come back here.';
-        };
+        // The web wallet opens on this same request (no copy and paste); its Return comes back here too.
+        const web = el('a', 'bwx-btn', 'Use the web wallet instead');
+        web.href = webWalletPairUrl(link);
+        web.target = '_blank';
+        web.rel = 'noopener';
         stack.append(open, web, cancel);
+        ui.box.append(h, p, codeEl, stack);
+        return;
+      }
+      if (via === 'web') {
+        // The web wallet opens on this request. A link the user taps, not window.open after an await (blocked).
+        const p = el('p', '', 'Open the web wallet and approve. Check it shows the same code.');
+        const stack = el('div', 'bwx-stack');
+        const open = el('a', 'bwx-btn bwx-primary', 'Open web.bwalletx.com');
+        open.href = webWalletPairUrl(link);
+        open.target = '_blank';
+        open.rel = 'noopener';
+        const copy = el('button', 'bwx-btn', 'Copy link');
+        copy.onclick = () => void navigator.clipboard?.writeText(link).then(() => (copy.textContent = 'Copied'));
+        stack.append(open, copy, cancel);
         ui.box.append(h, p, codeEl, stack);
         return;
       }
@@ -219,6 +337,10 @@ export interface ChooseWalletOptions {
    * inside a frame.
    */
   desktop?: boolean;
+  /** Where "Browser extension" points when it isn't installed. Default https://bwalletx.com/extension */
+  extensionUrl?: string;
+  /** Show the other wallets at once (the sheet was opened from "Other wallets"). Default false: a quiet link. */
+  showOthers?: boolean;
 }
 
 function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string): HTMLButtonElement {
@@ -246,19 +368,30 @@ function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string
 }
 
 /**
- * The wallet chooser (0.5.6). Without bWalletX in this browser, "Get bWalletX" comes first; then bWalletX on the
- * phone, the other wallets that were detected, "Use Metanet Desktop or another BRC-100 wallet" (0.7.0: localhost:3321
- * only when tapped; computers only) and app-supplied options. Opened from "Other wallets" while bWalletX is here, bWalletX is the first, gold row.
- * Resolves with the chosen option, or null when closed. "Get bWalletX" is a link and leaves the chooser open.
+ * The sheet of ways to connect (owner, 2 Dec 2026; was the 0.5.6 wallet chooser). ONE sheet, big plain rows, bWalletX
+ * only, the last way used on this device first (connectWays, rememberedConnectWay):
+ *   - computer: Phone (scan a QR with the bWalletX app) · Browser extension (gold when it is here; else install it)
+ *     · Web wallet · Desktop app (only when one answered on this computer);
+ *   - phone: Open the bWalletX app · Web wallet · Get bWalletX.
+ * bWalletX in the app's own browser (in-app or its frame) is a gold first row. Every other wallet (other BRC-100
+ * wallets that were detected, "Use Metanet Desktop or another BRC-100 wallet" on computers, app-supplied options with
+ * HandCash last) sits under a quiet "Other wallets" link. Resolves with the chosen option, or null when closed. The
+ * phone, app and web rows all resolve with the phone-pairing option; pairingModal then shows the QR, the app link or
+ * the web wallet link. "Get bWalletX" and "install the extension" are links and leave the sheet open.
  */
 export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOptions = {}): Promise<WalletOption | null> {
   if (typeof document === 'undefined') return Promise.resolve(null);
+  nextVia = null;
   return new Promise((resolve) => {
     const ui = mount();
     ui.root.dataset.bwxChooser = '';
-    const done = (w: WalletOption | null) => {
+    const done = (w: WalletOption | null, way?: ConnectWay) => {
       document.removeEventListener('keydown', onKey, true);
       ui.close();
+      if (w && way) {
+        rememberConnectWay(way);
+        if (w.kind === 'pairing') nextVia = way === 'web' ? 'web' : way === 'app' ? 'app' : 'qr';
+      }
       resolve(w);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -268,52 +401,97 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       }
     };
     document.addEventListener('keydown', onKey, true);
-    ui.box.append(el('h2', '', o.title ?? 'Choose a wallet'));
+    ui.box.append(el('h2', '', o.title ?? 'Connect bWalletX'));
     const list = el('div', 'bwx-list');
-    const here = hasBwalletX(options);
-    if (!here) {
-      const get = el('a', 'bwx-btn bwx-opt bwx-primary');
-      get.href = o.getUrl ?? GET_URL;
-      get.target = '_blank';
-      get.rel = 'noopener';
-      get.dataset.wallet = 'get-bwalletx';
+    const touch = isTouchDevice();
+    const present = options.filter(isPresentBwalletX);
+    const extension = present.find((w) => substrateOf(w) === 'extension');
+    const inApp = present.filter((w) => w !== extension);
+    const pairing = options.find((w) => w.kind === 'pairing');
+    const desktop = options.find((w) => isLocalDesktop(w) && !!w.wallet);
+    const link = (cls: string, href: string, id: string, title: string, sub: string) => {
+      const a = el('a', `bwx-btn bwx-opt${cls}`);
+      a.href = href;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.dataset.wallet = id;
       const mk = el('span', 'bwx-mk');
       mk.innerHTML = markSvg(18);
       const t = el('span', 'bwx-txt');
-      t.append(el('b', '', 'Get bWalletX'), el('small', '', 'Free. Every feature on this site'));
-      get.append(mk, t);
-      list.append(get);
-    }
-    const ordered = chooserOrder(options);
-    const touch = isTouchDevice();
-    let sep = false;
-    for (const w of ordered) {
-      if (!here && !sep) {
-        list.append(el('p', 'bwx-sep', 'Or use'));
-        sep = true;
-      }
-      const sub = isPresentBwalletX(w)
-        ? 'Recommended'
-        : w.kind === 'pairing'
-          ? touch
-            ? 'Open the bWalletX app'
-            : 'Scan a QR with your phone'
-          : undefined;
-      const tag = w.kind === 'handcash' ? 'until BRC-100' : !w.isBwalletX && w.kind === 'brc100' ? 'Fewer features' : undefined;
-      const row = optionRow(w, isPresentBwalletX(w), sub, tag);
+      t.append(el('b', '', title), el('small', '', sub));
+      a.append(mk, t);
+      return a;
+    };
+    // bWalletX in the app's own browser: it is right here, so it leads.
+    for (const w of inApp) {
+      const row = optionRow(w, true, 'Recommended');
       row.onclick = () => done(w);
       list.append(row);
     }
-    if (o.desktop !== false && metanetOffered() && !options.some((w) => w.substrate === 'json-api' || w.substrate === 'cicada')) {
-      if (!here && !sep) list.append(el('p', 'bwx-sep', 'Or use'));
-      const d = metanetOption();
-      const row = optionRow(d, false, METANET_NOTE);
-      row.title = 'Connects to Metanet Desktop on this computer, never to a browser extension.';
-      row.onclick = () => done(d);
+    const ways = orderConnectWays(connectWays({ touch, desktopFound: !!desktop }), rememberedConnectWay());
+    for (const way of ways) {
+      let row: HTMLElement | null = null;
+      if ((way === 'app' || way === 'phone' || way === 'web') && pairing) {
+        const name = way === 'app' ? 'Open the bWalletX app' : way === 'phone' ? 'Phone' : 'Web wallet';
+        const sub = way === 'app' ? 'Approve there, then you come back here' : way === 'phone' ? 'Scan a QR with the bWalletX app' : 'web.bwalletx.com';
+        const b = optionRow({ ...pairing, name }, false, sub);
+        b.onclick = () => done(pairing, way);
+        row = b;
+      } else if (way === 'get') {
+        row = link('', o.getUrl ?? GET_URL, 'get-bwalletx', 'Get bWalletX', 'Free, for iPhone and Android');
+      } else if (way === 'extension') {
+        if (extension) {
+          const b = optionRow({ ...extension, name: 'Browser extension' }, true, 'bWalletX in this browser');
+          b.onclick = () => done(extension, way);
+          row = b;
+        } else {
+          row = link('', o.extensionUrl ?? EXTENSION_URL, 'get-extension', 'Browser extension', 'Install it for Chrome, then try again');
+          row.addEventListener('click', () => rememberConnectWay('extension'));
+        }
+      } else if (way === 'desktop' && desktop) {
+        const b = optionRow({ ...desktop, name: 'Desktop app' }, false, 'Found on this computer');
+        b.onclick = () => done(desktop, way);
+        row = b;
+      }
+      if (!row) continue;
+      row.dataset.way = way;
       list.append(row);
     }
     ui.box.append(list);
-    if (otherDetected(options).length || !here) ui.box.append(el('p', 'bwx-foot', 'Some features need bWalletX.'));
+
+    // Other wallets: quiet, folded. Detected BRC-100 wallets, Metanet Desktop (computers), then app-supplied options.
+    const others = chooserOrder(options.filter((w) => !w.isBwalletX && w !== desktop));
+    const metanet = o.desktop !== false && metanetOffered() && !options.some((w) => w.substrate === 'json-api' || w.substrate === 'cicada');
+    if (others.length || metanet) {
+      const more = el('div', 'bwx-list');
+      more.hidden = true;
+      more.dataset.bwxOthers = '';
+      for (const w of others) {
+        const tag = w.kind === 'handcash' ? 'until BRC-100' : w.kind === 'brc100' ? 'Fewer features' : undefined;
+        const row = optionRow(w, false, undefined, tag);
+        row.onclick = () => done(w);
+        more.append(row);
+      }
+      if (metanet) {
+        const d = metanetOption();
+        const row = optionRow(d, false, METANET_NOTE);
+        row.title = 'Connects to Metanet Desktop on this computer, never to a browser extension.';
+        row.onclick = () => done(d);
+        more.append(row);
+      }
+      more.append(el('p', 'bwx-foot', 'Some features need bWalletX.'));
+      const toggle = el('button', 'bwx-lnk', 'Other wallets');
+      toggle.type = 'button';
+      toggle.dataset.bwxOtherWallets = '';
+      toggle.onclick = () => {
+        more.hidden = false;
+        toggle.remove();
+      };
+      // Opened from "Other wallets" (the user asked for them): show them straight away.
+      if (o.showOthers) more.hidden = false;
+      else ui.box.append(toggle);
+      ui.box.append(more);
+    }
     const row = el('div', 'bwx-row');
     const cancel = el('button', 'bwx-btn', 'Cancel');
     cancel.type = 'button';

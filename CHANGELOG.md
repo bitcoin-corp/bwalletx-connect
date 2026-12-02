@@ -1,6 +1,31 @@
 # Changelog
 
-## 0.9.2 (unreleased)
+## 0.9.3 (2 Dec 2026)
+
+Ask which way to connect (owner, 2 Dec 2026), and a real phone → app → back round trip.
+
+- **One sheet of ways** (`chooseWallet`, used by `BwalletXProvider` and `<bwalletx-signin>`). A wallet found at once
+  (the extension, or the page inside bWalletX) still connects with no question. Otherwise: on a computer **Phone**
+  (scan a QR with the bWalletX app), **Browser extension** (gold when it is here, else a link to install it), **Web
+  wallet**, and **Desktop app** only when a desktop wallet answered (`probeLocal`, opt-in); on a phone **Open the
+  bWalletX app**, **Web wallet**, **Get bWalletX**. The last way used on this device goes first (`CONNECT_WAY_KEY`,
+  localStorage, every access in try/catch). Other BRC-100 wallets, Metanet Desktop and app-supplied options (HandCash
+  last) are folded under a quiet **Other wallets** link; `showOthers: true` (the provider's `connect({ chooser: true })`
+  and the element's "Other wallets") opens them at once. New exports: `connectWays`, `orderConnectWays`,
+  `rememberConnectWay`, `rememberedConnectWay`, `ConnectWay`, `EXTENSION_URL`.
+- **`<bwalletx-signin>`: the sheet, not "not found".** With nothing in the browser the tap now opens the sheet (phone
+  QR / app, extension, web wallet). Closing it with nothing here shows the not-found row and fires
+  `bwalletx-not-found`, as before.
+- **"Use another way"** (`ANOTHER_WAY_LABEL`) under the element's approval line when the extension answered at once: it
+  drops that attempt (it lands nobody, like "Not you?") and opens the sheet. `el.anotherWay()` does the same.
+- **Phone: Open bWalletX on Android is an intent** (`appPairHref`): `intent://pair?…#Intent;scheme=bwalletx;
+  S.browser_fallback_url=<https link>;end`. It opens the app whether or not Android verified the https app link
+  (unverified, Chrome showed the bwallet.space web page instead). iPhone keeps the universal link.
+- **Web wallet without copy and paste** (`webWalletPairUrl`): `web.bwalletx.com/m/settings?bwxpair=1&<the pairing
+  params>` opens the web wallet on the request. `pairingModal({ mode: 'web' })` shows it with the code; the phone
+  sheet's web link replaces "copy the link and paste it".
+
+## 0.9.2
 
 - **Fix: a paired site could not get a lost relay channel back after the relay's legacy-claims cutoff (30 Nov 2026).**
   After the cutoff the relay re-creates a channel only for a site that names the wallet binding (`wc`), and 0.9.1's

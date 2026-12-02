@@ -488,7 +488,7 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
           chooser: opts.chooser,
           picker: c.picker,
           fastPath: fast,
-          pick: fast ? (l) => chooseWallet(l) : pickWallet,
+          pick: fast ? (l) => chooseWallet(l, { showOthers: !!opts.chooser }) : pickWallet,
           onAttempt: c.onAttempt,
           remembered: fast && c.rememberChoice !== false ? rememberedWalletChoice() : null,
           remember: fast && c.rememberChoice !== false,

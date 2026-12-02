@@ -166,7 +166,7 @@ Every expected output has to be matched by a different output that carries at le
 - phone pairing (`pairing: pairingModal()`)
 - any adapters you add in `extra`
 
-`pairingModal()` returns `PairingOptions` that draw the QR code and match code, so you no longer need your own QR library. On phones and tablets it shows an **Open bWalletX** button (the pairing universal link opens the app) and a web.bwalletx.com fallback instead of a QR; pass `mode: 'qr'` or `'app'` to force one.
+`pairingModal()` returns `PairingOptions` that draw the QR code and match code, so you no longer need your own QR library. On phones and tablets it shows an **Open bWalletX** button instead of a QR (on Android an intent for `bwalletx://pair` with the https link as the fallback, elsewhere the pairing universal link) and a link that opens the web wallet on the same request; pass `mode: 'qr'`, `'app'` or `'web'` to force one. The sheet of ways (below) picks the mode for you.
 
 ### Which wallet signs in (0.5.6)
 
@@ -177,7 +177,7 @@ bWalletX is the default on our sites, and no other wallet may take the sign-in f
 3. **No bWalletX → the chooser, "Get bWalletX" first**, then what was detected. Another wallet is connected only when the user picks it, even when it is the only one.
 4. **No localhost probe on load.** "Use Metanet Desktop or another BRC-100 wallet" in the chooser (0.7.0; was "Desktop wallet") looks on localhost:3321 only when tapped, so Chrome's Local Network Access prompt follows a tap. `desktopOption()` (3321 / 3301) is still exported.
 
-`decideWallet(list, { chooser, picker, walletId, fastPath })` is the rule as a pure function; `runConnect`, `BwalletXProvider` and `<bwalletx-signin>` all use it. `chooseWallet(list)` is the chooser UI (`pickWallet` is the 0.5.5 one, still exported). If your site has its own chooser, call `decideWallet` first and show yours only when it answers `{ reason: 'chooser' }`:
+`decideWallet(list, { chooser, picker, walletId, fastPath })` is the rule as a pure function; `runConnect`, `BwalletXProvider` and `<bwalletx-signin>` all use it. `chooseWallet(list)` is the sheet of ways (`pickWallet` is the 0.5.5 one, still exported): on a computer **Phone** (scan a QR), **Browser extension** (install it when absent), **Web wallet**, and **Desktop app** only when one answered (`discoverWallets({ probeLocal: true })`, opt-in: Chrome asks for local network access); on a phone **Open the bWalletX app**, **Web wallet**, **Get bWalletX**. The last way used on this device goes first (`rememberedConnectWay()`, localStorage). Other BRC-100 wallets sit under a quiet **Other wallets** link (`showOthers: true` opens them at once). If your site has its own chooser, call `decideWallet` first and show yours only when it answers `{ reason: 'chooser' }`:
 
 ```ts
 import { discoverWallets, decideWallet, chooseWallet, pairingModal } from '@bwalletx/connect';

@@ -12,7 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { discoverBwalletX } from '../src/discover';
 import { brc100Option, discoverWallets, pairingOption, type WalletOption } from '../src/wallets';
 import { decideWallet, hasBwalletX, isPresentBwalletX, type ConnectAttempt } from '../src/choice';
-import { chooseWallet } from '../src/modal';
+import { chooseWallet, CONNECT_WAY_KEY, rememberedConnectWay } from '../src/modal';
 import { runConnect } from '../src/connect-flow';
 import { defineBwalletxSignin } from '../src/element';
 import { createChallenge, memoryStore, verifySignIn } from '../src/server';
@@ -220,17 +220,50 @@ describe('first sign-in = one wallet sheet (vexvoid, 5 Nov: two bundles on 0.5.4
 describe('the chooser', () => {
   const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-bwx-chooser] [data-wallet]')).map((e) => e.dataset.wallet);
 
-  it('without bWalletX: "Get bWalletX" first, then the detected wallets and Desktop', async () => {
+  const ways = () => Array.from(document.querySelectorAll<HTMLElement>('[data-bwx-chooser] [data-way]')).map((e) => e.dataset.way);
+
+  it('without bWalletX (computer): Phone, Browser extension (install), Web wallet; other wallets folded', async () => {
     yours();
     const list = await discoverWallets({ ms: 20, pairing: { onLink: () => undefined, onCode: () => undefined } });
     const p = chooseWallet(list);
-    expect(rows()).toEqual(['get-bwalletx', 'bwalletx-pairing', 'io.yours', 'metanet']); // 0.7.0: the Metanet row replaces "Desktop wallet"
-    const get = document.querySelector<HTMLAnchorElement>('[data-wallet=get-bwalletx]')!;
-    expect(get.tagName).toBe('A');
-    expect(get.href).toBe('https://bwalletx.com/get');
+    expect(ways()).toEqual(['phone', 'extension', 'web']);
+    const ext = document.querySelector<HTMLAnchorElement>('[data-way=extension]')!;
+    expect(ext.tagName).toBe('A');
+    expect(ext.href).toBe('https://bwalletx.com/extension');
+    // Other wallets (Yours, then Metanet Desktop) sit under a quiet link, folded.
+    const more = document.querySelector<HTMLElement>('[data-bwx-others]')!;
+    expect(more.hidden).toBe(true);
+    expect(rows().slice(-2)).toEqual(['io.yours', 'metanet']); // 0.7.0: the Metanet row replaces "Desktop wallet"
+    document.querySelector<HTMLElement>('[data-bwx-other-wallets]')!.click();
+    expect(more.hidden).toBe(false);
     expect(document.body.textContent).toContain('Some features need bWalletX.');
     document.querySelector<HTMLElement>('[data-wallet="io.yours"]')!.click();
     expect((await p)?.id).toBe('io.yours');
+  });
+
+  it('the phone and web rows both pick phone pairing; the way is remembered and goes first next time', async () => {
+    localStorage.removeItem(CONNECT_WAY_KEY);
+    const list = await discoverWallets({ ms: 20, pairing: { onLink: () => undefined, onCode: () => undefined } });
+    let p = chooseWallet(list);
+    document.querySelector<HTMLElement>('[data-way=web]')!.click();
+    expect((await p)?.kind).toBe('pairing');
+    expect(localStorage.getItem(CONNECT_WAY_KEY)).toBe('web');
+    p = chooseWallet(list);
+    expect(ways()).toEqual(['web', 'phone', 'extension']);
+    document.querySelector<HTMLElement>('[data-way=phone]')!.click();
+    expect((await p)?.kind).toBe('pairing');
+    expect(rememberedConnectWay()).toBe('phone');
+    localStorage.removeItem(CONNECT_WAY_KEY);
+  });
+
+  it('a desktop wallet that answered (probeLocal) is a "Desktop app" row; otherwise there is none', async () => {
+    const pairing = { onLink: () => undefined, onCode: () => undefined };
+    const list = await discoverWallets({ ms: 20, pairing });
+    const local = brc100Option({} as WalletInterface, { id: 'localhost:3321', name: 'Desktop wallet (localhost:3321)', substrate: 'json-api' });
+    const p = chooseWallet([...list, local]);
+    expect(ways()).toEqual(['phone', 'extension', 'web', 'desktop']);
+    document.querySelector<HTMLElement>('[data-way=desktop]')!.click();
+    expect((await p)?.id).toBe('localhost:3321');
   });
 
   it('with bWalletX ("Other wallets"): bWalletX is the first, gold row; no Get row', async () => {
@@ -355,19 +388,22 @@ describe('<bwalletx-signin>: fast path, chooser, "Other wallets"', () => {
     const el = mount({ 'challenge-url': '/c', 'verify-url': '/v' });
     el.button.click();
     await until(() => !!document.querySelector('[data-bwx-chooser]'));
-    const first = document.querySelector<HTMLElement>('[data-bwx-chooser] [data-wallet]')!;
-    expect(first.dataset.wallet).toBe('get-bwalletx');
+    const first = document.querySelector<HTMLElement>('[data-bwx-chooser] [data-way]')!;
+    expect(first.dataset.way).toBe('phone');
     expect(y.calls).toEqual([]);
+    document.querySelector<HTMLElement>('[data-bwx-other-wallets]')!.click();
     document.querySelector<HTMLElement>('[data-wallet="io.yours"]')!.click();
     await until(() => el.state === 'signed-in');
     expect(y.calls).toContain('createSignature');
     expect(el.button.getAttribute('aria-label')).toContain('Signed in');
   });
 
-  it('nothing here: the not-found row, with "Other wallets"', async () => {
+  it('nothing here: the sheet of ways; closed, the not-found row, with "Other wallets"', async () => {
     routes();
     const el = mount({ 'challenge-url': '/c', 'discover-ms': '30' });
     el.button.click();
+    await until(() => !!document.querySelector('[data-bwx-chooser]'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await until(() => !!q(el, '.nf'));
     expect(q(el, '.nf')!.textContent).toContain('Other wallets');
     expect(document.querySelector('[data-bwx-chooser]')).toBeNull();
@@ -386,6 +422,30 @@ describe('<bwalletx-signin>: fast path, chooser, "Other wallets"', () => {
     const el = mount({ 'challenge-url': '/c', 'verify-url': '/v' });
     q(el, '.ow button')!.click();
     await until(() => !!document.querySelector('[data-bwx-chooser]'));
-    expect(document.querySelector<HTMLElement>('[data-bwx-chooser] [data-wallet]')!.dataset.wallet).toBe('com.bwalletx.extension');
+    // bWalletX here is the gold "Browser extension" row; asked for, the other wallets are open at once.
+    expect(document.querySelector<HTMLElement>('[data-way=extension]')!.dataset.wallet).toBe('com.bwalletx.extension');
+    expect(document.querySelector<HTMLElement>('[data-way=extension]')!.className).toContain('bwx-primary');
+    expect(document.querySelector<HTMLElement>('[data-bwx-others]')!.hidden).toBe(false);
+  });
+
+  it('"Use another way" under the approval line: drops that attempt and opens the sheet, other wallets folded', async () => {
+    routes();
+    const b = bwalletx();
+    // The extension's sheet stays up (the user hasn't approved), then is approved after "Use another way".
+    let approve!: () => void;
+    const held = new Promise<void>((r) => (approve = r));
+    const sign = b.wallet.createSignature.bind(b.wallet);
+    (b.wallet as { createSignature: unknown }).createSignature = async (a: Parameters<typeof sign>[0]) => (await held, sign(a));
+    const el = mount({ 'challenge-url': '/c', 'verify-url': '/v', 'lookup-url': 'off' });
+    el.button.click();
+    await until(() => !!q(el, '[data-act=another]'));
+    expect(q(el, '[data-act=another]')!.textContent).toBe('Use another way');
+    q(el, '[data-act=another]')!.click();
+    await until(() => !!document.querySelector('[data-bwx-chooser]'));
+    expect(document.querySelector<HTMLElement>('[data-bwx-others]')?.hidden ?? true).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    approve();
+    await tick(80);
+    expect(el.state).not.toBe('signed-in'); // the dropped attempt lands nobody
   });
 });

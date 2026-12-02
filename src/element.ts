@@ -215,6 +215,8 @@ export interface SigninAccount {
 /** The one plain line shown while the wallet sheet is up. */
 export const PENDING_NOTE = 'Sign in: shares only your public identity key, moves no money';
 export const PENDING_LABEL = 'Approve in bWalletX…';
+/** (Unreleased) The link under the approval line when bWalletX in this browser answered at once. */
+export const ANOTHER_WAY_LABEL = 'Use another way';
 /** The pending label when the user picked a wallet other than bWalletX. */
 export const PENDING_LABEL_OTHER = 'Approve in your wallet…';
 
@@ -502,13 +504,18 @@ function createClass(): CustomElementConstructor {
             : `<p class="mn" part="metanet"><button type="button" class="lnk" data-act="metanet" part="metanet-link" title="Connects to Metanet Desktop on this computer, never to a browser extension.">${esc(METANET_LABEL)}</button><small>${esc(METANET_NOTE)}</small>${mnRemembered ? `<small>${esc(METANET_REMEMBERED_NOTE)} ${notYou}</small>` : ''}</p>`;
       const compact = size === 'sm' || size === 'icon';
       const note = pending && !compact ? `<p class="note" part="note">${esc(PENDING_NOTE)}</p>` : '';
+      // A wallet found at once connects with no question; this is the way out of it (owner, 2 Dec 2026).
+      const aw = pending && this.#fast && !this.#controlled
+        ? `<p class="ow" part="another-way"><button type="button" class="lnk" data-act="another" part="another-way-link">${esc(ANOTHER_WAY_LABEL)}</button></p>`
+        : '';
       const status = pending ? `<span class="sr" role="status">${esc(pendingLabel)}</span>` : loading ? '<span class="sr" role="status">Connecting to bWalletX…</span>' : '';
-      this.#root.innerHTML = `<style>${SIGNIN_CSS}</style>${err}<button type="button" part="button" aria-label="${esc(aria)}" title="${esc(subtitle ? `${text} (${subtitle})` : text)}"${disabled ? ' disabled' : ''}${loading ? ' aria-busy="true"' : ''}><span class="mark" part="mark">${mark}</span>${label}</button>${status}${note}${sw}${mn}${ow}${nf}`;
+      this.#root.innerHTML = `<style>${SIGNIN_CSS}</style>${err}<button type="button" part="button" aria-label="${esc(aria)}" title="${esc(subtitle ? `${text} (${subtitle})` : text)}"${disabled ? ' disabled' : ''}${loading ? ' aria-busy="true"' : ''}><span class="mark" part="mark">${mark}</span>${label}</button>${status}${note}${aw}${sw}${mn}${ow}${nf}`;
       this.button!.addEventListener('click', () => void this.#click());
       for (const l of Array.from(this.#root.querySelectorAll<HTMLElement>('[data-act=other]'))) l.addEventListener('click', () => void this.otherWallets());
       this.#root.querySelector<HTMLElement>('[data-act=switch]')?.addEventListener('click', () => void this.switchToBwalletX());
       this.#root.querySelector<HTMLElement>('[data-act=metanet]')?.addEventListener('click', () => void this.useMetanet());
       this.#root.querySelector<HTMLElement>('[data-act=not-you]')?.addEventListener('click', () => this.notYou());
+      this.#root.querySelector<HTMLElement>('[data-act=another]')?.addEventListener('click', () => void this.anotherWay());
       bindPrewarm(this.button!);
       // A nav-sized button has no room for the line: it shows in a body-level tip under the button instead, so an
       // overflow:hidden header can't clip it and the header doesn't grow.
@@ -686,6 +693,24 @@ function createClass(): CustomElementConstructor {
       return this.#click('chooser');
     }
 
+    /** "Use another way" was tapped: the next sheet shows the bWalletX ways first, other wallets folded. */
+    #another = false;
+    /** bWalletX in this browser answered at once and its sheet is up: offer "Use another way" under it. */
+    #fast = false;
+
+    /**
+     * (Unreleased) "Use another way", under the approval line when bWalletX in this browser answered at once: drop
+     * that attempt (it lands nobody now, like "Not you?") and show the sheet of ways.
+     */
+    anotherWay(): Promise<void> {
+      this.#run++;
+      this.#fast = false;
+      this.#busy = false;
+      if (this.#phase === 'pending' && !this.#controlled) this.#phase = 'signed-out';
+      this.#another = true;
+      return this.#click('chooser');
+    }
+
     /** (0.6.0) "Switch": sign in with bWalletX (its sheet when here, else the chooser with Get bWalletX first). */
     switchToBwalletX(): Promise<void> {
       return this.#click('bwalletx');
@@ -827,8 +852,15 @@ function createClass(): CustomElementConstructor {
       }
       // Already waited above: a short pass for other wallets (no localhost probe), plus bWalletX on the phone.
       const list = await discoverWallets({ ms: 50, pairing: () => pairing });
-      if (mode !== 'chooser' && !hasBwalletX(list) && !otherDetected(list).length) return 'not-found';
-      const picked = await chooseWallet(list, { getUrl: this.#attr('get-url') ?? undefined });
+      // Owner, 2 Dec 2026: nothing answered at once → ask which way (phone QR / app, extension, web wallet). Closing
+      // that sheet with nothing here leaves the not-found row (Get bWalletX · the web wallet · Other wallets).
+      const another = this.#another;
+      this.#another = false;
+      const picked = await chooseWallet(list, {
+        getUrl: this.#attr('get-url') ?? undefined,
+        showOthers: mode === 'chooser' && !another,
+      });
+      if (!picked && mode !== 'chooser' && !hasBwalletX(list) && !otherDetected(list).length) return 'not-found';
       return picked ? { option: picked, reason: 'chooser' } : null;
     }
 
@@ -880,6 +912,8 @@ function createClass(): CustomElementConstructor {
         }
         option = picked.option;
         const reason = picked.reason;
+        this.#fast = reason === 'bwalletx' && substrateOf(option) === 'extension';
+        if (this.#fast && own) this.#render();
         if (!option.isBwalletX) {
           this.#pendingLabel = PENDING_LABEL_OTHER;
           if (own) this.#render();
@@ -970,6 +1004,7 @@ function createClass(): CustomElementConstructor {
         if (live()) {
           this.#busy = false;
           this.#viaMetanet = false;
+          this.#fast = false;
           this.#render();
         }
       }
