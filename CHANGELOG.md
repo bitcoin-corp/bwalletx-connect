@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.3 (2 Dec 2026)
 
 Ask which way to connect (owner, 2 Dec 2026), and a real phone → app → back round trip.
 
@@ -25,7 +25,7 @@ Ask which way to connect (owner, 2 Dec 2026), and a real phone → app → back 
   params>` opens the web wallet on the request. `pairingModal({ mode: 'web' })` shows it with the code; the phone
   sheet's web link replaces "copy the link and paste it".
 
-## 0.9.2 (unreleased)
+## 0.9.2
 
 - **Fix: a paired site could not get a lost relay channel back after the relay's legacy-claims cutoff (30 Nov 2026).**
   After the cutoff the relay re-creates a channel only for a site that names the wallet binding (`wc`), and 0.9.1's
