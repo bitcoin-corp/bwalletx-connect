@@ -96,6 +96,10 @@ describe('<bwalletx-signin> events', () => {
     const nf = vi.fn();
     el.addEventListener('bwalletx-not-found', nf);
     el.button.click();
+    // Owner, 2 Dec 2026: first the sheet of ways; closing it with nothing here leaves the not-found row.
+    await until(() => !!document.querySelector('[data-bwx-chooser]'));
+    expect(nf).not.toHaveBeenCalled();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await until(() => nf.mock.calls.length > 0);
     expect(nf).toHaveBeenCalledTimes(1);
     const link = el.shadowRoot!.querySelector<HTMLAnchorElement>('.nf a')!;

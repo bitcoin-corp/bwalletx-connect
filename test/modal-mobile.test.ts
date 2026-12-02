@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isTouchDevice, pairingModal } from '../src/modal';
-import { WEB_WALLET_URL } from '../src/element';
+import { afterEach, describe, expect, it } from 'vitest';
+import { appPairHref, isTouchDevice, pairingModal, webWalletPairUrl, WEB_WALLET_PAIR_URL } from '../src/modal';
 
 const LINK = 'https://www.bwallet.space/pair?v=1&r=relay.example&c=AAAAAAAAAAAAAAAAAAAAAA&k=02aa&o=https%3A%2F%2Fsite.example&e=9999999999';
 const nav = (userAgent: string, maxTouchPoints = 0) => ({ userAgent, maxTouchPoints }) as Navigator;
@@ -34,16 +33,33 @@ describe('pairingModal on a phone', () => {
     m.close();
   });
 
-  it('the web fallback copies the link and opens web.bwalletx.com', async () => {
-    const write = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: write }, configurable: true });
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+  it('the web fallback opens web.bwalletx.com on this request (no copy and paste)', () => {
     const m = pairingModal({ mode: 'app' });
     m.onLink(LINK);
-    const web = Array.from(document.querySelectorAll('button.bwx-btn')).find((b) => b.textContent?.includes('web.bwalletx.com')) as HTMLButtonElement;
-    web.click();
-    expect(write).toHaveBeenCalledWith(LINK);
-    expect(open).toHaveBeenCalledWith(WEB_WALLET_URL, '_blank', 'noopener');
+    const web = Array.from(document.querySelectorAll<HTMLAnchorElement>('a.bwx-btn')).find((b) => b.textContent?.includes('web wallet'))!;
+    expect(web.target).toBe('_blank');
+    expect(web.getAttribute('href')).toBe(webWalletPairUrl(LINK));
+    m.close();
+  });
+
+  it("Android: 'Open bWalletX' is an intent for bwalletx://pair with the https link as the fallback", () => {
+    const ua = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36';
+    const href = appPairHref(LINK, ua);
+    expect(href.startsWith(`intent://pair?${new URL(LINK).searchParams}#Intent;scheme=bwalletx;`)).toBe(true);
+    expect(href.endsWith(`S.browser_fallback_url=${encodeURIComponent(LINK)};end`)).toBe(true);
+    expect(appPairHref(LINK, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148')).toBe(LINK);
+    expect(appPairHref('https://evil.example/x', ua)).toBe('https://evil.example/x');
+  });
+
+  it("mode 'web': the web wallet link, Copy link and the code; no QR", () => {
+    const m = pairingModal({ mode: 'web' });
+    m.onLink(LINK);
+    expect(document.querySelector('.bwx-qr')).toBeNull();
+    const open = document.querySelector('a.bwx-primary') as HTMLAnchorElement;
+    expect(open.textContent).toBe('Open web.bwalletx.com');
+    expect(open.getAttribute('href')).toBe(`${WEB_WALLET_PAIR_URL}?bwxpair=1&${new URL(LINK).searchParams}`);
+    m.onCode('4821');
+    expect(document.querySelector('.bwx-code')!.textContent).toBe('4821');
     m.close();
   });
 

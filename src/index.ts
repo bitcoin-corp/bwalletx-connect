@@ -8,7 +8,7 @@ export type { Challenge, SignInAndVerifyOptions, SignInOptions, SignInResult, Si
 export { renderButton, LOGO_URL } from './button.js';
 export type { ButtonOptions } from './button.js';
 export { inOrder } from './in-order.js';
-export { defineBwalletxSignin, buildAuthorizeUrl, signinText, markSvg, SIGNIN_TAG, SIGNIN_CSS, MENU_CSS, PENDING_NOTE, PENDING_LABEL, PENDING_LABEL_OTHER, SWITCH_NOTE, CONTINUE_OTHER_LABEL, GET_URL, WEB_WALLET_URL } from './element.js';
+export { defineBwalletxSignin, buildAuthorizeUrl, signinText, markSvg, SIGNIN_TAG, SIGNIN_CSS, MENU_CSS, PENDING_NOTE, PENDING_LABEL, PENDING_LABEL_OTHER, ANOTHER_WAY_LABEL, SWITCH_NOTE, CONTINUE_OTHER_LABEL, GET_URL, WEB_WALLET_URL } from './element.js';
 export type { SigninSize, SigninTheme, SigninLabel, SigninBrand, SigninState, SigninAccount, SigninMode, AuthorizeParams } from './element.js';
 export { accountLabel, avatarUrlFor, lookupPaymail, shortKey, isUserRejection, signInErrorText, rememberedIdentity, rememberIdentity, IDENTITY_HINT_KEY, PAYMAIL_LOOKUP_URL, BAVATAR_URL } from './account.js';
 export { defineBwalletxButton, getUrlFor, stateFor, handleLabel, dropLegacyConnectedKey, migrateConnectedKey, BUTTON_TAG, CONNECTED_KEY } from './wallet-button.js';
@@ -17,8 +17,12 @@ export { pay, tip, buyToken, amountInSats, resolvePaymailP2P, PaymentError, BRC2
 export type { PayRequest, PayResult, PayOptions, PayOutput, PaySource, LegacyPayer, Brc29Remittance, BuyTokenRequest, TokenQuote, PaymentErrorCode } from './pay.js';
 export { discoverWallets, brc100Option, pairingOption, desktopOption, handcashAdapter, autoChoice, cwiIsAnnounced, isLocalDesktop, DESKTOP_OPTION_ID } from './wallets.js';
 export type { WalletOption, ConnectedWallet, WalletKind, Substrate, DiscoverWalletsOptions, HandCashAdapterOptions, ConnectOptions } from './wallets.js';
-export { isTouchDevice, pairingModal, pickWallet, chooseWallet, qrSvg } from './modal.js';
-export type { PairingModalOptions, ChooseWalletOptions } from './modal.js';
+export {
+  isTouchDevice, pairingModal, pickWallet, chooseWallet, qrSvg,
+  connectWays, orderConnectWays, rememberConnectWay, rememberedConnectWay, appPairHref, webWalletPairUrl,
+  CONNECT_WAY_KEY, EXTENSION_URL, WEB_WALLET_PAIR_URL,
+} from './modal.js';
+export type { PairingModalOptions, ChooseWalletOptions, ConnectWay } from './modal.js';
 export {
   BWALLETX_TYPE, decideWallet, hasBwalletX, isPresentBwalletX, otherDetected, chooserOrder, walletTypeOf, substrateOf,
   attemptFor, outcomeOf, reportAttempt,
