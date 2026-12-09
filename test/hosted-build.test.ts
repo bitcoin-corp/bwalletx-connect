@@ -60,3 +60,47 @@ describe('scripts/build-hosted.mjs', () => {
     expect(() => build(wrong, join(dir, 'hosted-wrong'))).toThrow();
   });
 });
+
+// --keep-live reads the live channels.json; only a clean 404 may start the channel on the new release.
+describe('scripts/build-hosted.mjs --keep-live fails closed', async () => {
+  const { createServer } = await import('node:http');
+  const { execFile } = await import('node:child_process');
+  const input = join(dir, 'keep-live.global.js');
+  writeFileSync(input, `/*! @bwalletx/connect ${version} | MIT */\nvar bWalletXConnect=(()=>({}))();\n`);
+  const channel = version.startsWith('0.') ? `v${version.split('.').slice(0, 2).join('.')}` : `v${version.split('.')[0]}`;
+
+  const run = (status: number, body: string, out: string) =>
+    new Promise<{ code: number; stderr: string }>((resolve) => {
+      const srv = createServer((_q, r) => r.writeHead(status, { 'content-type': 'application/json' }).end(body));
+      srv.listen(0, '127.0.0.1', () => {
+        const { port } = srv.address() as { port: number };
+        execFile(process.execPath, [join(root, 'scripts/build-hosted.mjs'), '--input', input, '--out', out, '--keep-live', '--host', `http://127.0.0.1:${port}`], (err, _o, stderr) => {
+          srv.close();
+          resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stderr });
+        });
+      });
+    });
+
+  it('a 5xx stops the deploy instead of promoting the new release', async () => {
+    const r = await run(503, 'down', join(dir, 'kl-503'));
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/not deploying/);
+  });
+
+  it('an unreadable manifest stops the deploy', async () => {
+    const r = await run(200, '<html>', join(dir, 'kl-html'));
+    expect(r.code).not.toBe(0);
+  });
+
+  it('a live version that is not built stops the deploy', async () => {
+    const r = await run(200, JSON.stringify({ channels: { [channel]: { version: '0.0.1' } } }), join(dir, 'kl-unknown'));
+    expect(r.code).not.toBe(0);
+  });
+
+  it('a 404 (first deploy) starts the channel on this version', async () => {
+    const out = join(dir, 'kl-404');
+    const r = await run(404, '', out);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(readFileSync(join(out, 'channels.json'), 'utf8')).channels[channel].version).toBe(version);
+  });
+});

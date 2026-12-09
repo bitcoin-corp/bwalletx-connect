@@ -107,12 +107,24 @@ if (flag('promote')) {
   if (!builds.has(target)) throw new Error(`--promote ${target}: not built or published`);
   if (channelOf(target) !== channelOf(version)) throw new Error(`--promote ${target}: not on ${channelOf(version)}`);
 } else if (flag('keep-live')) {
-  const live = await fetch(`${host}/channels.json`, { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null);
-  const kept = live?.channels?.[channelOf(version)]?.version;
-  // First deploy of a channel: nothing is live, so the new version starts it.
-  target = typeof kept === 'string' && builds.has(kept) ? kept : version;
+  // Fail closed: only a clean 404 (nothing deployed yet) may start the channel on this version. A network error, a
+  // 5xx or an unreadable manifest must never promote an unsoaked release to every site.
+  const res = await fetch(`${host}/channels.json`, { cache: 'no-store' }).catch((e) => {
+    throw new Error(`--keep-live: could not read ${host}/channels.json (${e.message}); not deploying`);
+  });
+  let kept;
+  if (res.status !== 404) {
+    if (!res.ok) throw new Error(`--keep-live: ${host}/channels.json answered ${res.status}; not deploying`);
+    const live = await res.json().catch(() => {
+      throw new Error(`--keep-live: ${host}/channels.json is not JSON; not deploying`);
+    });
+    kept = live?.channels?.[channelOf(version)]?.version;
+    if (kept !== undefined && (typeof kept !== 'string' || !builds.has(kept))) {
+      throw new Error(`--keep-live: live ${channelOf(version)} is ${kept}, which is not built or published; not deploying`);
+    }
+  }
+  // First deploy of a channel (404, or the manifest has no such channel yet): the new version starts it.
+  target = kept ?? version;
 }
 channels[channelOf(version)] = target;
 channels.canary = version;
