@@ -31,6 +31,7 @@ import { pairingModal } from './modal.js';
 import { markSvg, SIGNIN_CSS } from './element.js';
 import { BWALLETX_TYPE, forgetWalletChoice, rememberWalletChoice, rememberedWalletChoice } from './choice.js';
 import type { Substrate } from './wallets.js';
+import { keepBundled } from './runtime.js';
 
 export const BUTTON_TAG = 'bwalletx-button';
 /** Legacy (0.5.5) localStorage key that held the identity key. Deleted on load since 0.5.6; never written. */
@@ -239,6 +240,7 @@ function createClass(): CustomElementConstructor {
 export function defineBwalletxButton(tag = BUTTON_TAG): void {
   if (typeof customElements === 'undefined' || customElements.get(tag)) return;
   customElements.define(tag, createClass());
+  keepBundled();
 }
 
 /** Test hook: forget which button owns the page. */

@@ -460,6 +460,39 @@ Since 0.5.4 the site side sends a role claim to the relay on every connect, and 
 
 This build includes `@bsv/sdk` and `qrcode-generator` (the whole build is about 555 KB minified, 170 KB gzipped). The server functions are not in it. It starts with a licence banner; if you self-host the file, keep `THIRD_PARTY_LICENSES.md` and `third-party/bsv-sdk/` from the package with it (`@bsv/sdk`'s notices ask for that).
 
+## Hosted (always up to date)
+
+From 0.9.6 a connect fix reaches every site within minutes, with no redeploy. It works the way Stripe.js does.
+
+**Script tag.** Use the channel URL. `v0.9` serves the newest 0.9.x and is cached for 5 minutes:
+
+```html
+<script src="https://connect.bwalletx.com/v0.9/connect.js" crossorigin="anonymous"></script>
+<script>
+  const { signInWithBwalletX, renderButton } = window.bWalletXConnect;
+</script>
+```
+
+To pin one release instead, use `https://connect.bwalletx.com/0.9.6/connect.js` with `integrity="sha384-…"`. Take
+the hash from `/0.9.6/connect.js.sri` or `/channels.json`. A pinned tag never changes.
+
+**npm** (0.9.6 or later). There's nothing to change. In the browser, the package loads the channel file once per page, in the
+background, and never waits for it before painting.
+- The first flow call (`signInAndVerify`, `pay`, `BwalletXProvider`'s connect…) runs the hosted copy if it has
+  loaded, is newer and is on the same channel. Otherwise it runs the bundled copy.
+- If the domain is down, the visitor is offline, the CSP blocks it, or it takes more than 1.5 s, the bundled copy
+  runs.
+- Server code and SSR always use the bundled copy and never touch `window`.
+
+Exports and types are unchanged. To opt out, use any one of these:
+- `configureConnect({ hosted: false })`;
+- `<html data-bwalletx-hosted="off">`;
+- `NEXT_PUBLIC_BWALLETX_CONNECT_HOSTED=off`.
+
+`connectRuntime()` says which copy a page is running. The hosted script only finds the wallet and asks it to sign or
+pay. It never holds the visitor's wallet keys. [docs/HOSTED.md](docs/HOSTED.md) covers the design, the threat model
+and the release and canary flow.
+
 ## bApp shell
 
 `@bwalletx/connect/shell` gives every bApp the same 5-slot bar as the bWalletX dock: **Wallet · Exchange · (b) · Feed · Chat**, each scoped to your app. Your app's Home and sections live in a drawer opened from the app icon, top left. On the web the package draws the bar; inside bWalletX it hides it and the wallet's native dock drives your app instead.

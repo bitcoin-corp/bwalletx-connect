@@ -5,6 +5,7 @@
  */
 import { P2PKH, PublicKey, Transaction, Utils } from '@bsv/sdk';
 import type { Brc100Wallet } from './wallet-like.js';
+import { isNamedError } from './named-error.js';
 
 /** BRC-29 payment protocol id. */
 export const BRC29_PROTOCOL: [2, string] = [2, '3241645161d8'];
@@ -76,6 +77,10 @@ export function isInsufficientFunds(e: unknown): boolean {
 }
 
 export class PaymentError extends Error {
+  /** Also matches one thrown by the hosted copy (named-error.ts). */
+  static [Symbol.hasInstance](v: unknown): boolean {
+    return isNamedError(PaymentError, this, v, 'PaymentError');
+  }
   constructor(
     readonly code: PaymentErrorCode,
     message: string,

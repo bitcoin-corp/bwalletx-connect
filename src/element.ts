@@ -76,6 +76,7 @@ import { chooseWallet, pairingModal } from './modal.js';
 import { signInAndVerify, type Challenge } from './signin.js';
 import { requestAccess, type AccessChallengeLike } from './access-client.js';
 import { AccessError } from './access.js';
+import { keepBundled } from './runtime.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
 import { hasReturnFragment, onPageWake, resumeReturnedPairing } from './pair.js';
@@ -1019,5 +1020,6 @@ export function defineBwalletxSignin(tag = SIGNIN_TAG): CustomElementConstructor
   if (existing) return existing;
   const C = createClass();
   customElements.define(tag, C);
+  keepBundled();
   return C;
 }

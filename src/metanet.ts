@@ -25,6 +25,7 @@ import { rememberedIdentity } from './account.js';
 import { isTouchDevice } from './device.js';
 import { waitIfLocked } from './signin.js';
 import type { ConnectedWallet, WalletOption } from './wallets.js';
+import { isNamedError } from './named-error.js';
 
 /** The wallet type remembered for Metanet Desktop (and any BRC-100 wallet serving the JSON API on :3321). */
 export const METANET_TYPE = 'metanet';
@@ -47,6 +48,10 @@ export const METANET_SILENT_MS = 2_000;
 
 /** Nothing answered on localhost:3321 in time. `code` is NOT_FOUND, like every "no wallet here". */
 export class MetanetUnreachableError extends Error {
+  /** Also matches one thrown by the hosted copy (named-error.ts). */
+  static [Symbol.hasInstance](v: unknown): boolean {
+    return isNamedError(MetanetUnreachableError, this, v, 'MetanetUnreachableError');
+  }
   readonly code = 'NOT_FOUND';
   constructor() {
     super(METANET_UNREACHABLE);

@@ -37,12 +37,16 @@ export default defineConfig([
     external: ['@bsv/sdk', 'react', 'next', 'next/headers'],
   },
   {
-    // One <script> tag: window.bWalletXConnect with @bsv/sdk bundled in, and <bwalletx-signin> registered.
+    // One <script> tag: window.bWalletXConnect with @bsv/sdk bundled in, and <bwalletx-signin> registered. Also the hosted
+    // channel file (scripts/build-hosted.mjs, docs/HOSTED.md).
     entry: { 'bwalletx-connect': 'src/browser.ts' },
     format: ['iife'],
     globalName: 'bWalletXConnect',
     platform: 'browser',
+    define: { __BWALLETX_HOSTED_BUILD__: 'true' },
     banner: { js: GLOBAL_BANNER },
+    // A second, older copy on the page (another <script>, a late channel file) leaves the global on the newest one.
+    footer: { js: 'if(typeof window!=="undefined"&&window.__bwalletxConnect)bWalletXConnect=window.__bwalletxConnect.api;' },
     minify: true,
     sourcemap: true,
     target: 'es2020',
