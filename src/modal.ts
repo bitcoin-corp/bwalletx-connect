@@ -9,6 +9,7 @@ import { metanetOffered, metanetOption, METANET_NOTE } from './metanet.js';
 import { GET_URL, markSvg } from './element.js';
 import { chooserOrder, isPresentBwalletX, substrateOf } from './choice.js';
 import { isTouchDevice } from './device.js';
+import { browserHint } from './protocol.js';
 
 export { isTouchDevice };
 
@@ -18,7 +19,8 @@ export { isTouchDevice };
  *   - 'web'       the web wallet, web.bwalletx.com, opened on this request;
  *   - 'get'       phone: get bWalletX;
  *   - 'phone'     computer: scan a QR with the bWalletX app on a phone;
- *   - 'extension' computer: the Chrome extension (installed: use it; not installed: install it);
+ *   - 'extension' computer: the Chrome extension (installed: use it; not installed: install it; in a browser it
+ *                 isn't made for, e.g. Firefox or Safari, it goes after Web wallet and says so);
  *   - 'desktop'   computer: a desktop wallet that answered on this computer (only when one was found, e.g. with
  *                 discoverWallets({ probeLocal: true }), which is opt-in: Chrome asks for local network access).
  * Other BRC-100 wallets sit under a quiet "Other wallets" link, never in this list. HandCash is never a default.
@@ -26,8 +28,18 @@ export { isTouchDevice };
 export type ConnectWay = 'app' | 'web' | 'get' | 'phone' | 'extension' | 'desktop';
 
 /** The ways for this device, in the default order. */
-export function connectWays(o: { touch: boolean; desktopFound?: boolean }): ConnectWay[] {
-  return o.touch ? ['app', 'web', 'get'] : ['phone', 'extension', 'web', ...(o.desktopFound ? (['desktop'] as const) : [])];
+export function connectWays(o: { touch: boolean; desktopFound?: boolean; noExtension?: boolean }): ConnectWay[] {
+  if (o.touch) return ['app', 'web', 'get'];
+  const base: ConnectWay[] = o.noExtension ? ['phone', 'web', 'extension'] : ['phone', 'extension', 'web'];
+  return o.desktopFound ? [...base, 'desktop'] : base;
+}
+
+/** Browsers known to have no bWalletX extension yet (it is built for Chromium). Unknown browsers keep the usual row. */
+const NO_EXTENSION_BROWSERS: Record<string, string> = { firefox: 'Firefox', safari: 'Safari', samsung: 'Samsung Internet' };
+
+/** The browser's name when it has no bWalletX extension yet (e.g. "Firefox"), else null. */
+export function extensionUnavailableIn(ua = typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : ''): string | null {
+  return NO_EXTENSION_BROWSERS[browserHint(ua)] ?? null;
 }
 
 /** The last way used on this device goes first; the rest keep their order. */
@@ -341,6 +353,8 @@ export interface ChooseWalletOptions {
   extensionUrl?: string;
   /** Show the other wallets at once (the sheet was opened from "Other wallets"). Default false: a quiet link. */
   showOthers?: boolean;
+  /** Default navigator.userAgent. Decides whether the extension row says it isn't made for this browser. */
+  userAgent?: string;
 }
 
 function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string): HTMLButtonElement {
@@ -428,7 +442,9 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       row.onclick = () => done(w);
       list.append(row);
     }
-    const ways = orderConnectWays(connectWays({ touch, desktopFound: !!desktop }), rememberedConnectWay());
+    // Firefox, Safari…: no bWalletX extension for this browser yet, so Web wallet goes before it and it says so.
+    const noExtIn = extension ? null : extensionUnavailableIn(o.userAgent);
+    const ways = orderConnectWays(connectWays({ touch, desktopFound: !!desktop, noExtension: !!noExtIn }), rememberedConnectWay());
     for (const way of ways) {
       let row: HTMLElement | null = null;
       if ((way === 'app' || way === 'phone' || way === 'web') && pairing) {
@@ -445,7 +461,8 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
           b.onclick = () => done(extension, way);
           row = b;
         } else {
-          row = link('', o.extensionUrl ?? EXTENSION_URL, 'get-extension', 'Browser extension', 'Install it for Chrome, then try again');
+          const sub = noExtIn ? `Not for ${noExtIn} yet: use Web wallet or Phone` : 'Install it for Chrome, then try again';
+          row = link('', o.extensionUrl ?? EXTENSION_URL, 'get-extension', 'Browser extension', sub);
           row.addEventListener('click', () => rememberConnectWay('extension'));
         }
       } else if (way === 'desktop' && desktop) {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.4 (9 Dec 2026)
+
+- **Firefox, Safari and Samsung Internet: the sheet stops sending people to a Chrome extension.** A player on
+  web.bwalletx.com in Firefox couldn't connect to a game. Where there's no bWalletX extension for the browser
+  (`extensionUnavailableIn`), and none is installed, **Web wallet** goes before **Browser extension**, and that row
+  reads "Not for Firefox yet: use Web wallet or Phone". The last way used still goes first. Chromium browsers and
+  unknown browsers keep the 0.9.3 order. New: `connectWays({ noExtension })`, `extensionUnavailableIn(ua)`, and
+  `chooseWallet({ userAgent })`.
+
 ## 0.9.3 (2 Dec 2026)
 
 Ask which way to connect (owner, 2 Dec 2026), and a real phone → app → back round trip.
