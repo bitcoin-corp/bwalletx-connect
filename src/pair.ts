@@ -1,4 +1,5 @@
 import { PrivateKey, Utils, type WalletInterface } from '@bsv/sdk';
+import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
 import {
   DEFAULT_RELAY,
@@ -225,6 +226,7 @@ const isReturnHash = (h: string) => /(^#|&)bwx=ok(&|$)/.test(h);
 function stripReturnHash() {
   if (typeof location === 'undefined' || !isReturnHash(location.hash)) return;
   stashedReturn = location.hash;
+  keepBundled(); // the hosted copy never saw this hash
   try {
     history.replaceState(history.state, '', `${location.pathname}${location.search}`);
   } catch {

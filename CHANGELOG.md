@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.9.6 (9 Dec 2026)
+
+- **Hosted connect: sites stay up to date without a redeploy.** Each release now also builds a hosted channel for
+  `connect.bwalletx.com` (`scripts/build-hosted.mjs`):
+  - `/<version>/connect.js`, immutable, with an `.sri`;
+  - `/v0.9/connect.js`, which serves the newest 0.9.x (`v1` from 1.0);
+  - `/canary/connect.js`;
+  - `/channels.json`.
+
+  In the browser, the npm package loads the channel file once per page, without blocking, and runs it when it is
+  newer and on the same channel. If it fails, is blocked, is offline or takes more than 1.5 s, the bundled copy
+  runs. On a server and in SSR the package never touches `window`.
+
+  All of this goes through one seam (`src/runtime.ts`, `src/flows.ts`). The public API and types are unchanged.
+
+  New, all optional:
+  - `configureConnect({ hosted, host, canary, timeoutMs })`;
+  - `connectRuntime()`;
+  - `CONNECT_VERSION`;
+  - opt-outs: `<html data-bwalletx-hosted="off">` and `NEXT_PUBLIC_BWALLETX_CONNECT_HOSTED=off`.
+
+  The `<script>` build announces itself as `window.__bwalletxConnect` and never replaces a newer copy.
+  `PaymentError`, `AccessError` and `MetanetUnreachableError` from the hosted copy still pass `instanceof`. The CI
+  deploy is off until the CDN project exists. docs/HOSTED.md covers the threat model and the canary-then-promote
+  release.
+
 ## 0.9.5 (9 Dec 2026)
 
 - **The pairing card closes once you're connected.** With `BwalletXProvider` (or any `pairingOption(() =>

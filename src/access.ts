@@ -7,6 +7,7 @@
  *   403 access    "prove you hold N of token X (or N basis points of its supply)"
  */
 import type { WalletProtocol } from '@bsv/sdk';
+import { isNamedError } from './named-error.js';
 
 export const ACCESS_VERSION = 1 as const;
 /** Security level 2, a protocol name used for nothing else. Wallets recognise it and show the kind's video. */
@@ -106,6 +107,10 @@ export interface AccessErrorBody {
 }
 
 export class AccessError extends Error {
+  /** Also matches one thrown by the hosted copy (named-error.ts). */
+  static [Symbol.hasInstance](v: unknown): boolean {
+    return isNamedError(AccessError, this, v, 'AccessError');
+  }
   readonly code: AccessErrorCode;
   readonly have?: string | number;
   readonly need?: string | number;

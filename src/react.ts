@@ -20,18 +20,21 @@ import {
   type ReactNode,
 } from 'react';
 import type { WalletInterface } from '@bsv/sdk';
-import { clearPairing, hasReturnFragment, onPageWake, resumeReturnedPairing } from './pair.js';
+import { clearPairing, hasReturnFragment, onPageWake } from './pair.js';
 import { declareWalletTheme } from './theme.js';
-import { runConnect, runSilentMetanet } from './connect-flow.js';
-import { metanetOffered, silentAttemptUsed, warnIfNoLogout, METANET_TYPE } from './metanet.js';
-import { chooseWallet, pairingModal, pickWallet } from './modal.js';
+import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
 import {
   attachRemembered, forgetWalletChoice, needsBwalletX, planAutoConnect, rememberedWalletChoice, walletTypeOf,
   type AttemptHook, type RememberedWallet,
 } from './choice.js';
-import { discoverWallets, type ConnectedWallet, type WalletOption } from './wallets.js';
+import type { ConnectedWallet, WalletOption } from './wallets.js';
 import { accountLabel, avatarUrlFor, lookupPaymail, rememberIdentity, signInErrorText } from './account.js';
-import { PaymentError, buyToken, pay, tip, type BuyTokenRequest, type PayOptions, type PayRequest, type PayResult } from './pay.js';
+import { PaymentError, type BuyTokenRequest, type PayOptions, type PayRequest, type PayResult } from './pay.js';
+import {
+  buyToken, chooseWallet, discoverWallets, pairingModal, pay, pickWallet, resumeReturnedPairing, runConnect, runSilentMetanet,
+  silentAttemptUsed, tip,
+} from './flows.js';
+import { afterHostedSettles } from './runtime.js';
 import { defineBwalletxSignin, type SigninBrand, type SigninLabel, type SigninMode, type SigninSize, type SigninState, type SigninTheme } from './element.js';
 
 export interface SignedInDetail {
@@ -113,7 +116,8 @@ export function BwalletxSignin(props: BwalletxSigninProps): ReactElement {
   const driven = !!ctx && props.stateful !== false;
 
   useEffect(() => {
-    defineBwalletxSignin();
+    // Wait for the hosted copy (≤ 1.5 s, once per page) so the button and the provider run the same copy.
+    afterHostedSettles(() => defineBwalletxSignin());
     const el = ref.current;
     if (!el) return;
     const on: [string, EventListener][] = [
