@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.5 (9 Dec 2026)
+
+- **The pairing card closes once you're connected.** With `BwalletXProvider` (or any `pairingOption(() =>
+  pairingModal())`), the "Check bWalletX shows the same code" card stayed on screen after the web wallet or phone
+  connected, over a badge that already showed the player signed in. The card now closes when connect settles,
+  whether it succeeds or fails. `<bwalletx-signin>` already closed it and is unchanged.
+
 ## 0.9.4 (9 Dec 2026)
 
 - **Firefox, Safari and Samsung Internet: the sheet stops sending people to a Chrome extension.** A player on

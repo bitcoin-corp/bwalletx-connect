@@ -108,9 +108,15 @@ export function pairingOption(pairing: PairingOptions | (() => PairingOptions)):
       // Same phone with a sign-in to fold: always a fresh link. It opens bWalletX with Connect and the sign-in on one
       // card and comes back; a stored pairing would leave the request waiting in an app that is in the background.
       const fresh = !!(p.returnTo && c?.login);
-      const w = (fresh ? null : await restorePairing(p)) ?? (await pairBwalletX(p));
-      if (w.signedIn) return { wallet: w, payer: w, identityKey: w.signedIn.identityKey, optionId: opt.id, kind: opt.kind };
-      return brc100Connected(w, opt, c);
+      try {
+        const w = (fresh ? null : await restorePairing(p)) ?? (await pairBwalletX(p));
+        if (w.signedIn) return { wallet: w, payer: w, identityKey: w.signedIn.identityKey, optionId: opt.id, kind: opt.kind };
+        return await brc100Connected(w, opt, c);
+      } finally {
+        // 0.9.5: the pairing card (pairingModal) closes once connect settles. Nothing closed it on the provider path,
+        // so "Check bWalletX shows the same code" stayed up over a signed-in badge (BOASE, Firefox, 9 Dec 2026).
+        (p0 as PairingOptions & { close?: () => void }).close?.();
+      }
     },
   };
   return opt;
