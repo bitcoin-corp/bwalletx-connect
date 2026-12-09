@@ -19,7 +19,7 @@ export { discoverWallets, brc100Option, pairingOption, desktopOption, handcashAd
 export type { WalletOption, ConnectedWallet, WalletKind, Substrate, DiscoverWalletsOptions, HandCashAdapterOptions, ConnectOptions } from './wallets.js';
 export {
   isTouchDevice, pairingModal, pickWallet, chooseWallet, qrSvg,
-  connectWays, orderConnectWays, rememberConnectWay, rememberedConnectWay, appPairHref, webWalletPairUrl,
+  connectWays, extensionUnavailableIn, orderConnectWays, rememberConnectWay, rememberedConnectWay, appPairHref, webWalletPairUrl,
   CONNECT_WAY_KEY, EXTENSION_URL, WEB_WALLET_PAIR_URL,
 } from './modal.js';
 export type { PairingModalOptions, ChooseWalletOptions, ConnectWay } from './modal.js';

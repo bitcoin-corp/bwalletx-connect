@@ -12,7 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { discoverBwalletX } from '../src/discover';
 import { brc100Option, discoverWallets, pairingOption, type WalletOption } from '../src/wallets';
 import { decideWallet, hasBwalletX, isPresentBwalletX, type ConnectAttempt } from '../src/choice';
-import { chooseWallet, CONNECT_WAY_KEY, rememberedConnectWay } from '../src/modal';
+import { chooseWallet, CONNECT_WAY_KEY, extensionUnavailableIn, rememberedConnectWay } from '../src/modal';
 import { runConnect } from '../src/connect-flow';
 import { defineBwalletxSignin } from '../src/element';
 import { createChallenge, memoryStore, verifySignIn } from '../src/server';
@@ -239,6 +239,19 @@ describe('the chooser', () => {
     expect(document.body.textContent).toContain('Some features need bWalletX.');
     document.querySelector<HTMLElement>('[data-wallet="io.yours"]')!.click();
     expect((await p)?.id).toBe('io.yours');
+  });
+
+  it('Firefox / Safari without the extension: Web wallet before the extension row, which says it is not for this browser', async () => {
+    yours();
+    const FF = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14.5; rv:133.0) Gecko/20100101 Firefox/133.0';
+    const list = await discoverWallets({ ms: 20, pairing: { onLink: () => undefined, onCode: () => undefined } });
+    void chooseWallet(list, { userAgent: FF });
+    expect(ways()).toEqual(['phone', 'web', 'extension']);
+    expect(document.querySelector<HTMLElement>('[data-way=extension]')!.textContent).toContain('Not for Firefox yet: use Web wallet or Phone');
+    expect(extensionUnavailableIn(FF)).toBe('Firefox');
+    expect(extensionUnavailableIn('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15')).toBe('Safari');
+    expect(extensionUnavailableIn('Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36')).toBeNull();
+    expect(extensionUnavailableIn('Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0')).toBeNull();
   });
 
   it('the phone and web rows both pick phone pairing; the way is remembered and goes first next time', async () => {
