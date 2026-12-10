@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.7 (10 Dec 2026)
+
+- **Hosted runtime never leaves callers waiting.** If the page can't add the hosted script at all (a partial DOM,
+  a test stand-in `document`, a strict sandbox), the loader now falls back to the bundled copy straight away.
+  In 0.9.6 that case left calls that wait for the hosted copy hanging forever (#30).
+
 ## 0.9.6 (9 Dec 2026)
 
 - **Hosted connect: sites stay up to date without a redeploy.** Each release now also builds a hosted channel for
