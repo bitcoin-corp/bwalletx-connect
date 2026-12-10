@@ -156,11 +156,7 @@ export function startHosted(): void {
   let done!: () => void;
   s.settled = new Promise<void>((r) => (done = r));
   const host = (s.config.host ?? DEFAULT_HOST).replace(/\/+$/, '');
-  const el = document.createElement('script');
-  el.src = `${host}/${s.config.canary ? 'canary' : CHANNEL}/connect.js`;
-  el.async = true;
-  el.crossOrigin = 'anonymous';
-  el.setAttribute('data-bwalletx-connect', CHANNEL);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const settle = (ok: boolean) => {
     if (s.load !== 'loading') return;
     clearTimeout(timer);
@@ -169,10 +165,20 @@ export function startHosted(): void {
     if (s.load === 'failed') s.lock ??= 'bundled';
     done();
   };
-  const timer = setTimeout(() => settle(false), s.config.timeoutMs ?? HOSTED_TIMEOUT_MS);
-  el.addEventListener('load', () => settle(true));
-  el.addEventListener('error', () => settle(false)); // offline, DNS, 404, CSP
-  (document.head ?? document.documentElement).appendChild(el);
+  try {
+    const el = document.createElement('script');
+    el.src = `${host}/${s.config.canary ? 'canary' : CHANNEL}/connect.js`;
+    el.async = true;
+    el.crossOrigin = 'anonymous';
+    el.setAttribute('data-bwalletx-connect', CHANNEL);
+    timer = setTimeout(() => settle(false), s.config.timeoutMs ?? HOSTED_TIMEOUT_MS);
+    el.addEventListener('load', () => settle(true));
+    el.addEventListener('error', () => settle(false)); // offline, DNS, 404, CSP
+    (document.head ?? document.documentElement).appendChild(el);
+  } catch {
+    // A partial DOM (test stand-ins, stripped webviews) or a refused append: never leave callers waiting.
+    settle(false);
+  }
 }
 
 function lockNow(): Lock {

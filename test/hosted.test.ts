@@ -137,6 +137,17 @@ describe('the hosted seam', () => {
     expect(connectRuntime().using).toBe('bundled');
   });
 
+  it('falls back when the script cannot even be added (partial DOM), and never leaves callers waiting', async () => {
+    configureConnect({ hosted: true });
+    vi.spyOn(document, 'createElement').mockImplementation(() => {
+      throw new TypeError('document.createElement is not a function');
+    });
+    expect(() => startHosted()).not.toThrow();
+    expect(connectRuntime().load).toBe('failed');
+    await expect(viaHosted('demo', async () => 'bundled')()).resolves.toBe('bundled');
+    expect(connectRuntime().using).toBe('bundled');
+  });
+
   it('waits for an in-flight load on the first call, then never again', async () => {
     configureConnect({ hosted: true });
     startHosted();
