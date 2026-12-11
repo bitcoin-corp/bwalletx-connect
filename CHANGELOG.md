@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.8 (11 Dec 2026)
+
+- **Links on the Connect sheet work again.** In 0.9.5 to 0.9.7, "Browser extension" (install), "Get bWalletX" and any
+  other link on the sheet did nothing when clicked. The backdrop's close-on-outside-click handler returned `false`
+  for every click inside the card, and a handler property that returns false cancels the click. Both sheets now
+  use a block body, and `test/overlay-links.test.ts` guards it. Buttons were never affected.
+
 ## 0.9.7 (10 Dec 2026)
 
 - **Hosted runtime never leaves callers waiting.** If the page can't add the hosted script at all (a partial DOM,
