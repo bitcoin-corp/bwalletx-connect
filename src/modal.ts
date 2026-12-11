@@ -332,7 +332,10 @@ export function pickWallet(options: WalletOption[], o: { title?: string } = {}):
     }
     const cancel = el('button', 'bwx-btn', 'Cancel');
     cancel.onclick = () => done(null);
-    ui.root.onclick = (e) => e.target === ui.root && done(null);
+    ui.root.onclick = (e) => {
+      // A block body on purpose: a handler property that returns false cancels the click, which killed the links.
+      if (e.target === ui.root) done(null);
+    };
     ui.box.append(list, el('div', 'bwx-row'));
     (ui.box.lastChild as HTMLElement).append(cancel);
   });
@@ -515,7 +518,10 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
     cancel.onclick = () => done(null);
     row.append(cancel);
     ui.box.append(row);
-    ui.root.onclick = (e) => e.target === ui.root && done(null);
+    ui.root.onclick = (e) => {
+      // A block body on purpose: a handler property that returns false cancels the click, which killed the links.
+      if (e.target === ui.root) done(null);
+    };
     (list.querySelector('a,button') as HTMLElement | null)?.focus();
   });
 }
