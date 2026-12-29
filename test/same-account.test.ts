@@ -396,6 +396,18 @@ describe('a paired wallet', () => {
         await p.A.signAction({ reference: 'r', spends: {} });
         expect(p.phone.requests.slice(3)).toEqual(['getPublicKey', 'signAction']);
       });
+      it('the page connects as somebody else before that refusal comes: nobody pays', async () => {
+        for (const [now, open] of [[keyOf(second), second], [keyOf(second), first], [null, first]] as const) {
+          const p = await old();
+          p.phone.requests.length = 0;
+          const refuse = p.phone.ws!.send.bind(p.phone.ws);
+          // Between the payment that names its account and the answer to it.
+          p.phone.ws!.send = (f) => { connectedAs(p.A, now); p.phone.open(open); refuse(f); };
+          expect(await errorOf(pay(p.A, order))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+          expect(p.phone.requests).toEqual(['createActionFor']);
+          expect(p.phone.spends).toEqual([]);
+        }
+      });
       it('…also when it goes through another tab', async () => {
         const p = await old();
         const B = await p.tab();

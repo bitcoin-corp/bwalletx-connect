@@ -1331,10 +1331,11 @@ class Link {
   private async spend(action: string, params: unknown): Promise<unknown> {
     // A pairing from before this was kept (`sd`) counts as this phone's own on a phone.
     const counts = this.p.sd || isTouchDevice() ? CONFIRMED_SAME_PHONE_MS : CONFIRMED_MS;
+    const expected = this.expects(); // ⚠ once: whoever is connected when it starts pays, or nobody
     for (let n = 0; n < ASK_TIMES; n++) {
-      const expected = this.expects();
       // The pairing is gone, which `start` says; or the page never learned who it is with: nothing to compare.
       if (this.forgotten || this.leaving || expected === undefined) return this.start(action, params);
+      if (n && expected !== null) stillAs(expected, this.expects);
       this.takeFlag(await this.readStored());
       const forAccount = this.p.fa && expected && /^0[23][0-9a-f]{64}$/.test(expected) ? expected : undefined;
       let at = Infinity; // it is checked when it gets there
