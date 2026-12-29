@@ -480,6 +480,21 @@ describe('<bwalletx-signin>', () => {
     expect(await restorePairing()).toBeNull();
   });
 
+  it('the page is shown while the sign-in is being finished: that one counts, not who the session named before', async () => {
+    let through!: () => void;
+    verifying = new Promise((r) => (through = r));
+    const { key } = await returned();
+    const el = element({ 'session-url': '/session' }) as ReturnType<typeof element> & { account: { identityKey: string } | null };
+    await until(() => posts.includes('/verify'));
+    window.dispatchEvent(new Event('pageshow'));
+    await wait(30);
+    expect(el.account).toBeNull();
+    through();
+    await until(() => el.state === 'signed-in');
+    expect(el.account!.identityKey).toBe(key);
+    expect(posts).not.toContain('/session');
+  });
+
   it('another wallet is connected in another tab: signed out here, and only here', async () => {
     const { key } = await returned();
     const el = element({ 'session-url': '/session' });

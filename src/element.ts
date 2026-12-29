@@ -334,7 +334,7 @@ function createClass(): CustomElementConstructor {
       // 0.9.0: bWalletX sent the user back here after Connect on the same phone: finish that sign-in first.
       // Inside a provider that is the provider's to do.
       if (hasReturnFragment() && !this.#controlled)
-        void this.#resumeReturn().then((done) => (done ? undefined : this.#restore().then(() => this.#silentMetanet())));
+        void this.#resumeReturn().finally(() => (this.#finishing = false)).then((done) => (done ? undefined : this.#restore().then(() => this.#silentMetanet())));
       else void this.#restore().then(() => this.#silentMetanet());
     }
     disconnectedCallback() { this.#menu?.close(false); this.#hideTip(); this.#unwake?.(); this.#unwake = null; }
@@ -344,6 +344,8 @@ function createClass(): CustomElementConstructor {
     #elsewhere = false;
     /** Signed in with a wallet in this browser, not over a pairing. */
     #byOther = false;
+    /** The sign-in the wallet came back with is being finished: until then the session may still name who was here before. */
+    #finishing = false;
     /** Who was shown here last. */
     #shown: string | null = null;
     #after = new AfterReturn();
@@ -354,6 +356,7 @@ function createClass(): CustomElementConstructor {
      */
     async #resumeReturn(): Promise<boolean> {
       if (!hasReturnFragment()) return false;
+      this.#finishing = true;
       const verifyUrl = this.#attr('verify-url');
       let r: Awaited<ReturnType<typeof resumeConnect>>;
       try {
@@ -379,7 +382,7 @@ function createClass(): CustomElementConstructor {
      */
     async #recheck(): Promise<boolean> {
       const url = this.#attr('session-url');
-      if (!url || this.#elsewhere || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return this.#phase === 'signed-in';
+      if (!url || this.#elsewhere || this.#finishing || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return this.#phase === 'signed-in';
       try {
         const r = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' } });
         const j = (await r.json().catch(() => ({}))) as { identityKey?: string | null; handle?: string | null; paymail?: string | null };
