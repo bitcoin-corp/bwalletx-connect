@@ -100,6 +100,7 @@ Other `configureConnect` settings:
 
 An explicit `hosted: true` wins over the attribute and the env flag. `connectRuntime()` says which copy a page is
 running, for example `{ version: '0.9.6', channel: 'v0.9', using: 'hosted', hostedVersion: '0.9.7' }`.
+Only an npm build makes that choice, so on a page with just the script `using` stays empty.
 
 ## Pinning with SRI
 
