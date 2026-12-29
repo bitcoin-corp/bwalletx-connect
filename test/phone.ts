@@ -52,6 +52,9 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
     ws?: SocketLike;
     sealer?: Sealer;
     requests: string[];
+    /** Of those: their ids, and what each spend said it was for. */
+    ids: string[];
+    spends: unknown[];
     readyFrame?: SealedFrame;
     /** Where the wallet would send the user back (ret + fragment), once Connected with a ret/rid link. */
     returnTo?: string;
@@ -59,7 +62,7 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
     hello: string;
     /** This pairing's session claim (wallet claim v2), as the phone computes it from its key and the QR's. */
     sessionClaim: string;
-  } = { requests: [], hello: '', connect: async () => {}, sessionClaim: sessionWalletClaim(P, l.k, l.c) };
+  } = { requests: [], ids: [], spends: [], hello: '', connect: async () => {}, sessionClaim: sessionWalletClaim(P, l.k, l.c) };
   state.hello = JSON.stringify({
     t: 'hello',
     k: P.toPublicKey().toString(),
@@ -138,6 +141,8 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       const seen = answers.get(m.id);
       if (seen) return ws.send(JSON.stringify(await state.sealer.seal(seen)));
       state.requests.push(m.action);
+      state.ids.push(m.id);
+      if (m.action === 'createAction') state.spends.push((m.params as { description?: unknown }).description);
       if (opts.slowActions && m.action === 'createAction') return;
       if (opts.slow?.includes(m.action)) return;
       // ProtoWallet has no createAction: answer a spend with a stand-in txid.

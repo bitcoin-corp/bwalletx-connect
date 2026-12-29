@@ -215,17 +215,45 @@ export async function deriveSession(mine: PrivateKey, theirs: string, channel: s
   return { key, code };
 }
 
+/** How long one message may take to encrypt or decrypt before the next one goes. */
+export const SEAL_LIMIT = { ms: 5_000 };
+
+/** `run`, for no longer than that. `over()` says whether it has been given up: what comes after that is not used. */
+async function timed<T>(run: (over: () => boolean) => Promise<T>): Promise<T> {
+  let over = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      over = true;
+      reject(new Error('Encryption took too long'));
+    }, SEAL_LIMIT.ms);
+  });
+  try {
+    return await Promise.race([run(() => over), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Other pages that send for the same pairing: the last number any of them took, and where ours is written down. */
+export interface SharedNumbers {
+  last(): number | Promise<number>;
+  took(): void;
+}
+
 /**
  * One direction-aware encrypted pipe. `me` is the sender role used in the AAD.
  *
  * The other side takes frames in the order of their numbers, and encrypting takes a different time for each. So each
  * direction has one queue: a frame gets its number, is encrypted and is handed over before the next one starts. A
- * frame that fails uses up its number (a gap is fine) and never holds up the ones after it.
+ * frame that fails, or takes too long, uses up its number (a gap is fine) and never holds up the ones after it.
  */
 export class Sealer {
   private sent = 0;
   private lastSeen = 0;
   private queue: { out: Promise<unknown>; in: Promise<unknown> } = { out: Promise.resolve(), in: Promise.resolve() };
+  /** Set when the pairing is stored where another page can use it too (two tabs of one site). */
+  shared?: SharedNumbers;
   constructor(
     private key: CryptoKey,
     private me: Role,
@@ -242,16 +270,27 @@ export class Sealer {
    * there and then: it is the only place where the order is certain. Rejects with what the encryption or `put` threw.
    */
   send(msg: PairMessage, put: (frame: SealedFrame) => void): Promise<void> {
-    return this.next('out', async () => put(await this.encrypt(msg)));
+    return this.next('out', async () => {
+      for (let i = 0; i < 5; i++) {
+        const frame = await timed((over) => this.encrypt(msg, over));
+        // Another page took a later number meanwhile, and may have sent it: this one would come too late. A new number.
+        if (this.shared && (await timed(async () => this.shared!.last())) > frame.s) continue;
+        return put(frame);
+      }
+      throw new Error('Another page is sending for this pairing');
+    });
   }
 
   /** The frame alone. To send it over a socket use `send`. */
   seal(msg: PairMessage): Promise<SealedFrame> {
-    return this.next('out', () => this.encrypt(msg));
+    return this.next('out', () => timed((over) => this.encrypt(msg, over)));
   }
 
-  private async encrypt(msg: PairMessage): Promise<SealedFrame> {
-    const s = ++this.sent;
+  private async encrypt(msg: PairMessage, over: () => boolean): Promise<SealedFrame> {
+    const last = this.shared ? await this.shared.last() : 0;
+    if (over()) throw new Error('Encryption took too long');
+    const s = (this.sent = Math.max(this.sent, last) + 1);
+    this.shared?.took(); // before it is used
     const n = crypto.getRandomValues(new Uint8Array(12));
     const ct = new Uint8Array(
       await crypto.subtle.encrypt(
@@ -265,23 +304,23 @@ export class Sealer {
 
   /** Decrypts a frame from the other side; null for replays, reflections or tampering. One at a time, as they came. */
   open(f: SealedFrame): Promise<PairMessage | null> {
-    return this.next('in', () => this.decrypt(f));
-  }
-
-  private async decrypt(f: SealedFrame): Promise<PairMessage | null> {
-    if (!Number.isInteger(f.s) || f.s <= this.lastSeen) return null;
-    const from: Role = this.me === 'site' ? 'wallet' : 'site';
-    try {
-      const pt = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: fromB64(f.n), additionalData: enc.encode(`${from}|${f.s}`) },
-        this.key,
-        fromB64(f.d),
-      );
-      this.lastSeen = Math.max(this.lastSeen, f.s);
-      return JSON.parse(dec.decode(pt)) as PairMessage;
-    } catch {
-      return null;
-    }
+    return this.next('in', async () => {
+      if (!Number.isInteger(f.s) || f.s <= this.lastSeen) return null;
+      const from: Role = this.me === 'site' ? 'wallet' : 'site';
+      try {
+        const pt = await timed(async () =>
+          crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: fromB64(f.n), additionalData: enc.encode(`${from}|${f.s}`) },
+            this.key,
+            fromB64(f.d),
+          ),
+        );
+        this.lastSeen = Math.max(this.lastSeen, f.s);
+        return JSON.parse(dec.decode(pt)) as PairMessage;
+      } catch {
+        return null;
+      }
+    });
   }
 
   /** For resuming a session after a reload: continue counters where they were (never further back). */
