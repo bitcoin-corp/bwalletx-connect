@@ -218,7 +218,8 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
   ac.signal.addEventListener('abort', close);
   // 0.9.0, same phone: ask bWalletX to send the user back to this page after Connect (it can't otherwise: Safari and
   // Chrome never come back on their own), and say which browser to return to.
-  const sameDevice = o.mode === 'app' || ((o.mode ?? 'auto') !== 'qr' && isTouchDevice());
+  // In a frame the sheet's pick was the QR for another device: then nothing comes back here.
+  const sameDevice = o.mode === 'app' || ((o.mode ?? 'auto') !== 'qr' && isTouchDevice() && !(nextVia === 'qr' && framedOnTouch()));
   const cancelButton = () => {
     const cancel = el('button', 'bwx-btn', 'Cancel');
     cancel.onclick = () => {
@@ -415,11 +416,9 @@ function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string
  */
 export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOptions = {}): Promise<WalletOption | null> {
   if (typeof document === 'undefined') return Promise.resolve(null);
-  // On a phone the ways to bWalletX don't work from inside a frame: say so now, not after a choice.
-  if (framedOnTouch()) {
-    options = options.filter((w) => w.kind !== 'pairing');
-    if (!options.length) return Promise.reject(topPageError());
-  }
+  // On a phone, the wallet on this same phone can't be opened from inside a frame. A QR for another device works.
+  const framed = framedOnTouch();
+  if (framed && !options.length) return Promise.reject(topPageError());
   nextVia = null;
   return new Promise((resolve) => {
     const ui = mount();
@@ -428,7 +427,7 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       document.removeEventListener('keydown', onKey, true);
       ui.close();
       if (w && way) {
-        rememberConnectWay(way);
+        if (!framed) rememberConnectWay(way);
         if (w.kind === 'pairing') nextVia = way === 'web' ? 'web' : way === 'app' ? 'app' : 'qr';
       }
       resolve(w);
@@ -469,11 +468,11 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
     }
     // Firefox, Safari…: no bWalletX extension for this browser yet, so Web wallet goes before it and it says so.
     const noExtIn = extension ? null : extensionUnavailableIn(o.userAgent);
-    const ways = orderConnectWays(connectWays({ touch, desktopFound: !!desktop, noExtension: !!noExtIn }), rememberedConnectWay());
+    const ways: ConnectWay[] = framed ? ['phone', 'get'] : orderConnectWays(connectWays({ touch, desktopFound: !!desktop, noExtension: !!noExtIn }), rememberedConnectWay());
     for (const way of ways) {
       let row: HTMLElement | null = null;
       if ((way === 'app' || way === 'phone' || way === 'web') && pairing) {
-        const name = way === 'app' ? 'Open the bWalletX app' : way === 'phone' ? 'Phone' : 'Web wallet';
+        const name = way === 'app' ? 'Open the bWalletX app' : way === 'phone' ? (framed ? 'Another phone or tablet' : 'Phone') : 'Web wallet';
         const sub = way === 'app' ? 'Approve there, then you come back here' : way === 'phone' ? 'Scan a QR with the bWalletX app' : 'web.bwalletx.com';
         const b = optionRow({ ...pairing, name }, false, sub);
         b.onclick = () => done(pairing, way);
@@ -500,6 +499,7 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       list.append(row);
     }
     ui.box.append(list);
+    if (framed && pairing) ui.box.append(el('p', '', 'To use bWalletX on this phone, open this page on its own, not inside another page.'));
 
     // Other wallets: quiet, folded. Detected BRC-100 wallets, Metanet Desktop (computers), then app-supplied options.
     const others = chooserOrder(options.filter((w) => !w.isBwalletX && w !== desktop));

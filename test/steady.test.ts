@@ -1,3 +1,5 @@
+import { Worker } from 'node:worker_threads';
+import { PrivateKey } from '@bsv/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PER_MINUTE } from '../src/pair';
 import { Tabs, type Answer, type TabSide } from '../src/tabs';
@@ -128,14 +130,26 @@ describe('the relay takes 60 messages a minute', () => {
   });
 });
 
-describe('a newer pairing, made in another window', () => {
-  it('wins, and the old window takes it up', async () => {
-    const mem = memory();
-    const first = await pairedHere(relay, {}, {}, mem);
-    mine(first.A);
-    await wait(5);
-    const second = await pairedHere(relay, {}, {}, mem);
+/** Two windows of a site: each paired by itself, the second one later. `same`: with the same wallet, and that is known. */
+const twice = async (one: Parameters<typeof pairedHere>[1] = {}, same = true) => {
+  const mem = memory();
+  const root = PrivateKey.fromRandom();
+  const first = await pairedHere(relay, { root, ...one }, {}, mem);
+  mine(first.A);
+  await first.A.getPublicKey({ identityKey: true });
+  await wait(5);
+  return { mem, first, again: async () => {
+    const second = await pairedHere(relay, same ? { root } : {}, {}, mem);
     mine(second.A);
+    await second.A.getPublicKey({ identityKey: true });
+    return second;
+  } };
+};
+
+describe('a newer pairing, made in another window', () => {
+  it('with the same wallet: the old window takes it up', async () => {
+    const { mem, first, again } = await twice();
+    const second = await again();
     const { c } = mem.stored();
     // The old one hears something: it used to write itself back at that.
     first.phone.ws!.send(JSON.stringify(await first.phone.sealer!.seal({ t: 'ping' })));
@@ -148,21 +162,52 @@ describe('a newer pairing, made in another window', () => {
   });
 
   it('…once nothing that acts waits on the old one: that answer still comes', async () => {
-    const mem = memory();
-    const first = await pairedHere(relay, { slowActions: true }, {}, mem);
-    mine(first.A);
+    const { first, again } = await twice({ slowActions: true });
     const waiting = pay(first.A, 'one');
-    await until(() => first.phone.ids.length === 1);
-    const second = await pairedHere(relay, {}, {}, mem);
-    mine(second.A);
+    await until(() => first.phone.spends.length === 1);
+    const second = await again();
     void pay(first.A, 'two').catch(() => {});
-    await until(() => first.phone.ids.length === 2);
-    await first.answer(0, { txid: 'one' });
+    await until(() => first.phone.spends.length === 2);
+    await first.answer(1, { txid: 'one' });
     await expect(waiting).resolves.toEqual({ txid: 'one' });
-    await first.answer(1, {});
+    await first.answer(2, {});
     await wait(50);
     await pay(first.A, 'three');
     expect(second.phone.spends).toEqual(['three']);
+  });
+
+  for (const [what, tell] of [['another wallet', true], ['one that isn’t known to be the same', false]] as const)
+    it(`with ${what}: the old window doesn’t use it, and says so`, async () => {
+      const mem = memory();
+      const root = PrivateKey.fromRandom();
+      const first = await pairedHere(relay, { root }, {}, mem);
+      mine(first.A);
+      await first.A.getPublicKey({ identityKey: true });
+      await wait(5);
+      const second = await pairedHere(relay, tell ? {} : { root }, {}, mem);
+      mine(second.A);
+      if (tell) await second.A.getPublicKey({ identityKey: true });
+      const asked = second.phone.requests.length;
+      for (const call of [() => pay(first.A), () => first.A.getPublicKey({ identityKey: true })]) await expect(call()).rejects.toMatchObject({ code: 'ANOTHER_WALLET' });
+      expect(first.phone.spends).toEqual([]);
+      expect(second.phone.requests).toHaveLength(asked);
+      const { c } = mem.stored();
+      await first.A.forget();
+      expect(mem.stored().c).toBe(c);
+      await expect(pay(second.A)).resolves.toBeTruthy();
+    });
+
+  it('…what waits on the old one still gets its answer there, and what hadn’t gone is told', async () => {
+    const { first, again } = await twice({ slowActions: true }, false);
+    const waiting = pay(first.A, 'one');
+    await until(() => first.phone.spends.length === 1);
+    const second = await again();
+    await expect(pay(first.A, 'two')).rejects.toMatchObject({ code: 'ANOTHER_WALLET' });
+    relay.site[0]!.ws.terminate(); // it connects again for the answer
+    await wait(1_500);
+    await first.answer(1, { txid: 'one' });
+    await expect(waiting).resolves.toEqual({ txid: 'one' });
+    expect([first.phone.spends, second.phone.spends]).toEqual([['one'], []]);
   });
 
   it('a pairing that was removed isn’t put back by a window that still had it', async () => {
@@ -210,12 +255,8 @@ describe('a spend is never sent twice, and never said to have failed when it may
   };
 
   it('it goes out on the old pairing while the newer one is being taken up: it stays there', async () => {
-    const mem = memory();
-    const first = await pairedHere(relay, { slowActions: true }, {}, mem);
-    mine(first.A);
-    await wait(5);
-    const second = await pairedHere(relay, {}, {}, mem);
-    mine(second.A);
+    const { first, again } = await twice({ slowActions: true });
+    const second = await again();
     const go = slowKey();
     const paid = pay(first.A, 'once');
     await wait(30);
@@ -225,7 +266,7 @@ describe('a spend is never sent twice, and never said to have failed when it may
     go();
     await wait(100);
     expect(second.phone.spends).toEqual([]);
-    await first.answer(0, { txid: 'once' });
+    await first.answer(1, { txid: 'once' });
     await expect(paid).resolves.toEqual({ txid: 'once' });
     expect(first.phone.spends).toEqual(['once']);
     // And now that nothing waits, the newer one is taken up.
@@ -235,18 +276,15 @@ describe('a spend is never sent twice, and never said to have failed when it may
   });
 
   it('…the same for one that another window had it send', async () => {
-    const mem = memory();
-    const first = await pairedHere(relay, { slowActions: true }, {}, mem);
-    mine(first.A);
+    const { first, again } = await twice({ slowActions: true });
     const B = mine(await first.tab());
     await wait(5);
     const paid = pay(B, 'for B');
     await until(() => first.phone.spends.length === 1);
-    const second = await pairedHere(relay, {}, {}, mem);
-    mine(second.A);
+    const second = await again();
     void pay(first.A, 'its own').catch(() => {});
     await until(() => first.phone.spends.length === 2);
-    await first.answer(0, { txid: 'for B' });
+    await first.answer(1, { txid: 'for B' });
     await expect(paid).resolves.toEqual({ txid: 'for B' });
     expect(second.phone.spends).toEqual([]);
   });
@@ -308,14 +346,71 @@ describe('a spend is never sent twice, and never said to have failed when it may
 });
 
 describe('Tabs', () => {
-  const side = (o: Partial<TabSide> = {}): TabSide => ({ connected: () => false, send: async () => 'sent', answered: () => false, free: () => {}, gone: () => {}, ...o });
+  const side = (o: Partial<TabSide> = {}): TabSide => ({ connected: () => false, ready: async () => true, send: async () => 'sent', answered: () => false, free: () => {}, gone: () => {}, ...o });
   const msg: Answer = { t: 'res', id: '1', result: 1 };
 
   it('the channel has the pairing’s own id in its name, so two pairings on one site never hear each other', () => {
     const names: string[] = [];
     vi.stubGlobal('BroadcastChannel', class { constructor(n: string) { names.push(n); } postMessage() {} close() {} });
     for (const id of ['one', 'two']) new Tabs(id, side()).listen(true);
-    expect(names).toEqual(['bwalletx-pair:one', 'bwalletx-pair:two']);
+    expect(names).toEqual(['bwalletx-tabs:one', 'bwalletx-pair:one', 'bwalletx-tabs:two', 'bwalletx-pair:two']);
+  });
+
+  it('one that is still connecting takes nothing until it is connected; when it doesn’t get there, it was never sent', async () => {
+    let open = (_: boolean) => {};
+    const sent: string[] = [];
+    const A = new Tabs('x1', side({ connected: () => true, ready: () => new Promise((r) => (open = r)), send: async (r) => (sent.push(r.id), 'sent') }));
+    A.listen(true);
+    const B = new Tabs('x1', side());
+    const ask = (id: string, ms: number) => B.hand({ id, action: 'createAction', params: {}, by: Date.now() + ms });
+    const never = ask('a', 900); // it is still connecting when the time is up
+    expect(await never).toBe('no');
+    open(true);
+    await wait(50);
+    expect(sent).toEqual([]);
+    const no = ask('b', 5_000);
+    await wait(700);
+    open(false);
+    expect(await no).toBe('busy');
+    const yes = ask('c', 5_000);
+    await wait(700);
+    open(true);
+    expect(await yes).toBe('sent');
+    expect(sent).toEqual(['c']);
+    A.listen(false);
+  });
+
+  it('this window was busy, and the other’s word waits to be heard: that counts, so it isn’t sent twice', async () => {
+    // The other window is a thread of its own: it answers while this one can't listen.
+    const other = new Worker(`const b = new BroadcastChannel('bwalletx-tabs:x2'); b.onmessage = ({ data: m }) => { if (m.t === 'hand') { b.postMessage({ t: 'took', n: m.n }); b.postMessage({ t: 'handed', n: m.n, how: 'sent' }); } }; require('node:worker_threads').parentPort.postMessage('up');`, { eval: true });
+    await new Promise((r) => other.once('message', r));
+    const B = new Tabs('x2', side());
+    B.listen(true);
+    await wait(50);
+    const how = B.hand({ id: 'a', action: 'createAction', params: {}, by: Date.now() + 5_000 });
+    for (const end = Date.now() + 900; Date.now() < end; );
+    expect(await how).toBe('sent');
+    B.listen(false);
+    await other.terminate();
+  });
+
+  it('beside a window with version 0.9.8: each gets its own answers, and nothing else is said where that one listens', async () => {
+    const theirs: unknown[] = [];
+    const old = new BroadcastChannel('bwalletx-pair:x3');
+    old.onmessage = (e) => theirs.push(e.data);
+    const mineToo: string[] = [];
+    const A = new Tabs('x3', side({ answered: (m) => (mineToo.push(m.id), true) }));
+    A.listen(true);
+    await A.another();
+    A.free();
+    A.pass(msg); // for the old one
+    old.postMessage({ t: 'res', id: '2', result: 1 }); // and one it had for us
+    await until(() => theirs.length && mineToo.length);
+    await wait(50);
+    expect(theirs).toEqual([msg]);
+    expect(mineToo).toEqual(['2']);
+    old.close();
+    A.listen(false);
   });
 
   it('an answer is kept for a window that was asleep, until it takes it', async () => {
@@ -345,7 +440,7 @@ describe('Tabs', () => {
     const send = vi.fn(async () => 'sent' as const);
     const holder = new Tabs('x', side({ connected: () => true, send }));
     holder.listen(true);
-    const bus = new BroadcastChannel('bwalletx-pair:x');
+    const bus = new BroadcastChannel('bwalletx-tabs:x');
     const ask = { t: 'hand', from: 'o', n: '1', id: '1', action: 'a', by: Date.now() + 9000, take: Date.now() + 9000 };
     bus.postMessage({ ...ask, text: '{}', until: Date.now() - 1 });
     bus.postMessage({ ...ask, text: '{', until: Date.now() + 1000 });

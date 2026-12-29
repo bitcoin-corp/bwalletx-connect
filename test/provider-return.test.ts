@@ -66,7 +66,7 @@ const returned = async () => {
   location.hash = phone.returnTo!.split('#')[1]!;
   window.dispatchEvent(new Event('hashchange'));
   _forgetWaiting();
-  return { phone, key: root.toPublicKey().toString() };
+  return { phone, root, key: root.toPublicKey().toString() };
 };
 /** The tab that started it is another one; here both are in one process. */
 const shared = () => (globalThis as unknown as Record<symbol, { waiting: Set<string>; back: unknown }>)[Symbol.for('bwalletx.connect.return.v1')]!;
@@ -80,12 +80,15 @@ const paired = async () => {
   _resetResume();
 };
 /** Another tab pairs again: this page only sees what is in the browser's storage. */
-const inAnotherTab = async () => {
+let second: ReturnType<typeof fakePhone>;
+const inAnotherTab = async (root = PrivateKey.fromRandom()) => {
+  await wait(5);
   const m = new Map<string, string>();
-  await pairBwalletX({
-    origin: ORIGIN, socket: relay.socket, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, PrivateKey.fromRandom(), { v2: true }),
+  const w = await pairBwalletX({
+    origin: ORIGIN, socket: relay.socket, onCode: () => {}, onLink: (l) => (second = fakePhone(l, relay.socket, root, { v2: true })),
     storage: { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) },
   });
+  await w.getPublicKey({ identityKey: true });
   localStorage.setItem(KEY, m.get(KEY)!);
   return stored();
 };
@@ -183,6 +186,57 @@ describe('BwalletXProvider, when the wallet comes back', () => {
   });
 });
 
+const heard = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: KEY }));
+describe('another wallet is connected in another tab', () => {
+  for (const [how, tell] of [['the page hears of it', true], ['the page only finds out when it asks its wallet for something', false]] as const)
+    it(`${how}: it doesn’t go on showing the first account, and nothing is asked of the second wallet`, async () => {
+      const { phone, key } = await returned();
+      const { seen } = page({ sessionUrl: '/session' });
+      await until(() => seen.now?.signedIn && seen.now.wallet);
+      expect(seen.now.identityKey).toBe(key);
+      const wallet = seen.now.wallet!;
+      const newer = await inAnotherTab();
+      const [asked, sent] = [second.requests.length, posts.length];
+      if (tell) heard();
+      else await expect(wallet.createAction({ description: 'x' })).rejects.toMatchObject({ code: 'ANOTHER_WALLET' });
+      await until(() => seen.now.status === 'idle');
+      expect(seen.now).toMatchObject({ signedIn: false, identityKey: null, wallet: null });
+      await expect((async () => seen.now.pay({ to: 'a@example.com', sats: 1 }))()).rejects.toThrow('Connect a wallet first');
+      await expect(wallet.createAction({ description: 'x' })).rejects.toMatchObject({ code: 'ANOTHER_WALLET' });
+      window.dispatchEvent(new Event('pageshow')); // back on this tab: it isn't quietly somebody else either
+      await wait(80);
+      expect(seen.now.status).toBe('idle');
+      expect(second.requests).toHaveLength(asked);
+      expect(phone.spends).toEqual([]);
+      expect(posts.slice(sent)).toEqual([]); // the site's session is the other tab's
+      await seen.now.disconnect();
+      expect(stored()).toEqual(newer);
+    });
+
+  it('the same wallet: still connected, and Disconnect ends it', async () => {
+    const { root } = await returned();
+    const { seen } = page();
+    await until(() => seen.now?.signedIn);
+    const newer = await inAnotherTab(root);
+    heard();
+    await wait(50);
+    expect(seen.now).toMatchObject({ status: 'connected', signedIn: true });
+    expect(stored()!.c).toBe(newer!.c);
+    await seen.now.disconnect();
+    expect(stored()).toBeNull();
+  });
+
+  it('…and what is paid goes over the newer pairing', async () => {
+    const { root } = await returned();
+    const { seen } = page();
+    await until(() => seen.now?.signedIn);
+    await inAnotherTab(root);
+    await expect(seen.now.wallet!.createAction({ description: 'x' })).resolves.toBeTruthy();
+    expect(second.spends).toEqual(['x']);
+    expect(seen.now.signedIn).toBe(true);
+  });
+});
+
 describe('<bwalletx-signin>', () => {
   const element = (attrs: Record<string, string>) => {
     defineBwalletxSignin();
@@ -208,6 +262,36 @@ describe('<bwalletx-signin>', () => {
     await until(() => el.state === 'signed-in');
     await el.signOut();
     expect(await restorePairing()).toBeNull();
+  });
+
+  it('another wallet is connected in another tab: signed out here, and only here', async () => {
+    const { key } = await returned();
+    const el = element({ 'session-url': '/session' });
+    await until(() => el.state === 'signed-in');
+    expect((el as unknown as { account: { identityKey: string } }).account.identityKey).toBe(key);
+    const newer = await inAnotherTab();
+    const [asked, sent] = [second.requests.length, posts.length];
+    let told = 0;
+    el.addEventListener('bwalletx-signed-out', () => told++);
+    heard();
+    await until(() => el.state === 'signed-out');
+    window.dispatchEvent(new Event('pageshow'));
+    await wait(80);
+    expect([el.state, told, posts.slice(sent)]).toEqual(['signed-out', 1, []]);
+    expect(second.requests).toHaveLength(asked);
+    expect(stored()).toEqual(newer);
+  });
+
+  it('…the same wallet: still signed in', async () => {
+    const { root } = await returned();
+    const el = element({});
+    await until(() => el.state === 'signed-in');
+    await inAnotherTab(root);
+    heard();
+    await wait(50);
+    expect(el.state).toBe('signed-in');
+    await el.signOut();
+    expect(stored()).toBeNull();
   });
 
   it('a newer pairing, made in another tab, stays', async () => {

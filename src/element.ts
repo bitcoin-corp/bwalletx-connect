@@ -79,7 +79,7 @@ import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
-import { hasReturnFragment, leavePairing, notePairing, onPageWake, resumeConnect } from './pair.js';
+import { hasReturnFragment, leavePairing, notePairing, onAnotherWallet, onPageWake, resumeConnect } from './pair.js';
 import {
   metanetOffered, metanetOption, rememberKnownIdentityKey, silentAttemptUsed, METANET_LABEL, METANET_NOTE, METANET_REMEMBERED_NOTE,
   METANET_OPTION_ID, METANET_TYPE, NOT_YOU_LABEL, warnIfNoLogout,
@@ -316,7 +316,20 @@ function createClass(): CustomElementConstructor {
       if (!this.#controlled && this.#stateful) warnIfNoLogout({ verifyUrl: this.#attr('verify-url'), logoutUrl: this.#attr('logout-url'), where: '<bwalletx-signin>' });
       this.#render();
       this.#unwake?.();
-      this.#unwake = onPageWake(() => void this.#recheck());
+      const unwake = onPageWake(() => void this.#recheck());
+      const unwatch = onAnotherWallet(() => {
+        if (this.#controlled || this.#busy || this.#phase !== 'signed-in' || this.#byOther) return;
+        // ⚠ Only this page. The site's session and what is stored are the other tab's now.
+        this.#elsewhere = true;
+        this.#signedType = null;
+        this.#account = null;
+        this.#set('signed-out');
+        this.#emit('bwalletx-signed-out');
+      });
+      this.#unwake = () => {
+        unwake();
+        unwatch();
+      };
       // 0.9.0: bWalletX sent the user back here after Connect on the same phone: finish that sign-in first.
       // Inside a provider that is the provider's to do.
       if (hasReturnFragment() && !this.#controlled)
@@ -326,6 +339,10 @@ function createClass(): CustomElementConstructor {
     disconnectedCallback() { this.#menu?.close(false); this.#hideTip(); this.#unwake?.(); this.#unwake = null; }
 
     #unwake: (() => void) | null = null;
+    /** Another wallet was connected in another tab: signed out here, until the person connects here again. */
+    #elsewhere = false;
+    /** Signed in with a wallet in this browser, not over a pairing. */
+    #byOther = false;
 
     /**
      * (0.9.0) The page has `#bwx=ok&rid=…`: bWalletX returned here after Connect (on a phone, often in a new tab).
@@ -358,7 +375,7 @@ function createClass(): CustomElementConstructor {
      */
     async #recheck() {
       const url = this.#attr('session-url');
-      if (!url || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return;
+      if (!url || this.#elsewhere || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return;
       try {
         const r = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' } });
         const j = (await r.json().catch(() => ({}))) as { identityKey?: string | null; handle?: string | null; paymail?: string | null };
@@ -421,8 +438,10 @@ function createClass(): CustomElementConstructor {
       this.#render();
     }
 
-    #signedIn(a: SigninAccount) {
+    #signedIn(a: SigninAccount, byOther = false) {
       this.#account = a;
+      this.#byOther = byOther;
+      this.#elsewhere = false;
       void notePairing();
       this.#error = '';
       this.#set('signed-in');
@@ -804,7 +823,7 @@ function createClass(): CustomElementConstructor {
         return;
       }
       this.#signedType = r.walletType;
-      this.#signedIn({ identityKey: r.identityKey!, handle: r.handle, paymail: r.paymail });
+      this.#signedIn({ identityKey: r.identityKey!, handle: r.handle, paymail: r.paymail }, true);
       this.#emit('bwalletx-signed-in', { identityKey: r.identityKey, method: 'wallet', nonce: null, signature: null, response: { handle: r.handle, paymail: r.paymail }, silent: true, ms: Date.now() - started });
     }
 
@@ -983,7 +1002,7 @@ function createClass(): CustomElementConstructor {
         const response = verifyUrl ? (verified as { handle?: string; paymail?: string }) : null;
         // Known only when the site's verify route accepted the signature (verify-url); without it nothing was proved.
         this.#picked(option, reason, verifyUrl ? r.identityKey : null);
-        if (own) this.#signedIn({ identityKey: r.identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null });
+        if (own) this.#signedIn({ identityKey: r.identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null }, method !== 'pairing');
         this.#attempt(option, 'signed-in', started);
         this.#emit('bwalletx-signed-in', { identityKey: r.identityKey, method, nonce: r.nonce, signature: r.signature, response });
       } catch (error) {

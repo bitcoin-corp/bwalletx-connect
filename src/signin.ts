@@ -1,6 +1,6 @@
 import type { WalletInterface, WalletProtocol } from '@bsv/sdk';
 import { discoverBwalletX, DEFAULT_DISCOVER_MS } from './discover.js';
-import { pairBwalletX, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
+import { pairBwalletX, provedIdentity, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
 import { loginMessageFor } from './protocol.js';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
 
@@ -218,7 +218,8 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
   // One sheet: the challenge comes first (no wallet call), then the key and the signature are asked for together.
   let c: Challenge;
   try {
-    c = asked ?? (await atStage('challenge', () => opts.challenge(opts.identityKey)));
+    // ⚠ A new one: the one that went with the pairing is as old as the person took to approve, and may have run out.
+    c = await atStage('challenge', () => opts.challenge(opts.identityKey));
   } catch (e) {
     if (!opts.identityKey && challengeWantsIdentityKey(e)) return keyFirst();
     throw e;
@@ -244,17 +245,20 @@ export interface SignInAndVerifyOptions extends SignInOptions {
   identityKeyHint?: string;
 }
 
+/** The server accepted a signature this wallet made, so its pairing is known to be this identity's. */
+const proved = <T extends { result: SignInResult }>(x: T): T => (provedIdentity(x.result.wallet, x.result.identityKey), x);
+
 /** signInWithBwalletX + your verify route, with the identity-hint fallback. */
 export async function signInAndVerify(opts: SignInAndVerifyOptions): Promise<{ result: SignInResult; verified: Record<string, unknown> }> {
   const hinted = !opts.identityKey && !!opts.identityKeyHint;
   const r = await signInWithBwalletX({ ...opts, identityKey: opts.identityKey ?? opts.identityKeyHint });
   try {
-    return { result: r, verified: await atStage('verify', () => opts.verify(r)) };
+    return proved({ result: r, verified: await atStage('verify', () => opts.verify(r)) });
   } catch (e) {
     const status = (e as { status?: number })?.status;
     if (!hinted || status !== 401) throw e;
     const again = await signInWithBwalletX({ ...opts, wallet: r.wallet, identityKey: undefined, skipWaitForAuthentication: true });
-    return { result: again, verified: await atStage('verify', () => opts.verify(again)) };
+    return proved({ result: again, verified: await atStage('verify', () => opts.verify(again)) });
   }
 }
 

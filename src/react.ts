@@ -20,7 +20,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { WalletInterface } from '@bsv/sdk';
-import { leavePairing, notePairing, onPageWake } from './pair.js';
+import { leavePairing, notePairing, onAnotherWallet, onPageWake } from './pair.js';
 import { declareWalletTheme } from './theme.js';
 import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
 import {
@@ -379,12 +379,24 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   statusNow.current = state.status;
   const signedInNow = useRef(state.signedIn);
   signedInNow.current = state.signedIn;
+  const walletNow = useRef(state.walletId);
+  walletNow.current = state.walletId;
+  /** Another wallet was connected in another tab: signed out here, until the person connects here again. */
+  const elsewhere = useRef(false);
+  useEffect(() => onAnotherWallet(() => {
+    if (statusNow.current !== 'connected' || (walletNow.current && walletNow.current !== 'bwalletx-pairing')) return;
+    // ⚠ Only this page. The site's session and what is stored are the other tab's now.
+    elsewhere.current = true;
+    silentRun.current++;
+    payer.current = null;
+    setState({ ...empty, metanetOffered: metanetOffered() });
+  }), []);
   useEffect(() => {
     const url = p.sessionUrl;
     if (!url) return;
     let live = true;
     const recheck = () => {
-      if (!live || signedInNow.current || statusNow.current === 'connecting' || statusNow.current === 'restoring') return;
+      if (!live || elsewhere.current || signedInNow.current || statusNow.current === 'connecting' || statusNow.current === 'restoring') return;
       fetch(url, { credentials: 'same-origin' })
         .then((r) => r.json())
         .then((j: { identityKey?: string | null; handle?: string; paymail?: string }) => {
@@ -486,6 +498,7 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   const connect = useCallback(
     async (opts: { walletId?: string; chooser?: boolean; bwalletx?: boolean; metanet?: boolean } = {}) => {
       const c = props.current;
+      elsewhere.current = false;
       setState((s) => ({ ...s, status: 'connecting', error: null }));
       try {
         const list = opts.metanet ? [] : await listWallets();
@@ -532,7 +545,8 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
       } catch (e) {
         // 0.9.0: bWalletX returned to a NEW tab, which finished the sign-in: pick up the session here.
         if ((e as { code?: string })?.code === 'RETURNED_IN_ANOTHER_TAB') {
-          setState((s) => ({ ...s, status: s.identityKey && s.signedIn ? 'connected' : 'idle' }));
+          // Whoever was here before isn't any more: that tab's account is the site's now.
+          setState({ ...empty, metanetOffered: metanetOffered() });
           setTimeout(() => recheckSession.current?.(), 50); // after the idle state renders
           return null;
         }

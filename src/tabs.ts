@@ -30,6 +30,8 @@ export type HandOver = 'sent' | 'busy' | 'no' | 'unknown';
 export interface TabSide {
   /** This tab holds the connection. */
   connected(): boolean;
+  /** The connection is open: waits for one that is on its way. False: it didn't open. */
+  ready(): Promise<boolean>;
   /** Send this for another tab. */
   send(r: Handed): Promise<'sent' | 'busy'>;
   /** An answer another tab received: true when it was ours. */
@@ -44,6 +46,7 @@ type Msg =
   | { t: 'who'; from: string; n: string }
   | { t: 'here'; n: string }
   | { t: 'hand'; from: string; n: string; id: string; action: string; text: string; take: number; until: number; by: number }
+  | { t: 'wait'; n: string }
   | { t: 'took'; n: string }
   | { t: 'handed'; n: string; how: 'sent' | 'busy' }
   | { t: 'res'; msg: Answer }
@@ -62,10 +65,15 @@ const TAKE_MS = 400;
 const KEEP_MS = 10 * 60_000;
 const KEEP_MAX = 50;
 
-type Heard = 'here' | 'took' | 'sent' | 'busy';
+type Heard = 'here' | 'wait' | 'took' | 'sent' | 'busy';
+
+/** After the time is up, for what was said in time and waits to be heard: this tab may have been busy. */
+const LAST_WORDS_MS = 60;
 
 export class Tabs {
   private bus: BroadcastChannel | null = null;
+  /** The name tabs with version 0.9.8 use, where an answer is all that is said. A site is updated while its tabs are open. */
+  private old: BroadcastChannel | null = null;
   private readonly me = Math.random().toString(36).slice(2);
   private n = 0;
   private asked = new Map<string, (how: Heard) => void>();
@@ -89,17 +97,25 @@ export class Tabs {
     if (on) this.open();
     else if (!this.kept.size && !this.asked.size) {
       this.bus?.close();
-      this.bus = null;
+      this.old?.close();
+      this.bus = this.old = null;
     }
   }
 
   private open(): BroadcastChannel | null {
     if (this.bus || !this.usable) return this.bus;
     try {
-      const bus = new BroadcastChannel(`bwalletx-pair:${this.name}`);
-      (bus as { unref?: () => void }).unref?.(); // Node: never what keeps a process running
-      bus.onmessage = (ev: MessageEvent) => this.hear(ev.data as Msg);
-      this.bus = bus;
+      const on = (name: string, hear: (m: unknown) => void) => {
+        const bus = new BroadcastChannel(name);
+        (bus as { unref?: () => void }).unref?.(); // Node: never what keeps a process running
+        bus.onmessage = (ev: MessageEvent) => hear(ev.data);
+        return bus;
+      };
+      this.bus = on(`bwalletx-tabs:${this.name}`, (m) => this.hear(m as Msg));
+      this.old = on(`bwalletx-pair:${this.name}`, (m) => {
+        const a = m as Partial<Answer> | null;
+        if (a?.t === 'res' && typeof a.id === 'string') this.side.answered(a as Answer);
+      });
     } catch {
       this.name = null; // not allowed here
     }
@@ -120,6 +136,7 @@ export class Tabs {
     if (m.t === 'who') {
       if (this.side.connected()) this.say({ t: 'here', n: m.n });
     } else if (m.t === 'here') this.asked.get(m.n)?.('here');
+    else if (m.t === 'wait') this.asked.get(m.n)?.('wait');
     else if (m.t === 'took') this.asked.get(m.n)?.('took');
     else if (m.t === 'handed') this.asked.get(m.n)?.(m.how);
     else if (m.t === 'hand') {
@@ -130,11 +147,15 @@ export class Tabs {
       } catch {
         return;
       }
-      this.say({ t: 'took', n: m.n });
-      void this.side.send({ id: m.id, action: m.action, params, until: m.until, by: m.by }).then(
-        (how) => this.say({ t: 'handed', n: m.n, how }),
-        () => this.say({ t: 'handed', n: m.n, how: 'busy' }),
-      );
+      this.say({ t: 'wait', n: m.n });
+      void (async () => {
+        // ⚠ Taken only once it can go: from then on the asker can't know whether it went.
+        if (!(await this.side.ready().catch(() => false))) return this.say({ t: 'handed', n: m.n, how: 'busy' });
+        if (Date.now() > m.until) return; // the asker has gone on
+        this.say({ t: 'took', n: m.n });
+        const how = await this.side.send({ id: m.id, action: m.action, params, until: m.until, by: m.by }).catch(() => 'busy' as const);
+        this.say({ t: 'handed', n: m.n, how });
+      })();
     } else if (m.t === 'res') {
       if (this.side.answered(m.msg)) this.say({ t: 'got', id: m.msg.id });
     } else if (m.t === 'got') this.drop(m.id);
@@ -159,12 +180,14 @@ export class Tabs {
         resolve(last);
         this.listen(this.wanted);
       };
-      let timer = setTimeout(done, ms);
+      // ⚠ This tab may have been busy, with the other's word waiting to be heard: that comes in first.
+      const over = () => (timer = setTimeout(done, LAST_WORDS_MS));
+      let timer: ReturnType<typeof setTimeout> = setTimeout(over, ms);
       this.asked.set(n, (how) => {
         last = how;
-        if (how !== 'took') return done();
+        if (how !== 'took' && how !== 'wait') return done();
         clearTimeout(timer);
-        timer = setTimeout(done, then);
+        timer = setTimeout(over, then);
       });
       this.say(m(n));
     });
@@ -202,6 +225,11 @@ export class Tabs {
     (timer as { unref?: () => void }).unref?.();
     this.kept.set(msg.id, { msg, timer });
     this.say({ t: 'res', msg });
+    try {
+      this.old?.postMessage(msg);
+    } catch {
+      /* closed */
+    }
   }
 
   private drop(id: string) {

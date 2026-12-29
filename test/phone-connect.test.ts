@@ -66,7 +66,7 @@ describe('inside a frame on a phone', () => {
       const onLink = vi.fn();
       const e = await pairBwalletX({ ...pairingModal(), origin: ORIGIN, socket, onLink }).catch((x: Error) => x);
       expect(e).toMatchObject({ code: 'TOP_PAGE_NEEDED', message: expect.stringContaining('top page') });
-      await expect(chooseWallet([pairingOption(() => pairingModal())])).rejects.toMatchObject({ code: 'TOP_PAGE_NEEDED' });
+      await expect(chooseWallet([])).rejects.toMatchObject({ code: 'TOP_PAGE_NEEDED' });
       expect(document.querySelector('.bwx-ov')).toBeNull();
       expect(socket).not.toHaveBeenCalled();
       expect(onLink).not.toHaveBeenCalled();
@@ -81,6 +81,25 @@ describe('inside a frame on a phone', () => {
     const relay = new FakeRelay(ORIGIN);
     await expect(pairBwalletX({ origin: ORIGIN, storage: null, socket: relay.socket, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, PrivateKey.fromRandom()) })).resolves.toBeTruthy();
   });
+
+  for (const [what, ua] of [['iPhone', IPHONE], ['Android', ANDROID]] as const)
+    it(`${what}: the sheet has the QR for another device, and that one connects`, async () => {
+      on(ua);
+      framed();
+      const relay = new FakeRelay(ORIGIN);
+      const option = pairingOption(() => ({ ...modal(), origin: ORIGIN, storage: null, socket: relay.socket }));
+      let shown = '';
+      const modal = () => {
+        const m = pairingModal();
+        return { ...m, onLink: (l: string) => { m.onLink(l); shown = document.querySelector('.bwx-box')!.innerHTML; void fakePhone(l, relay.socket, PrivateKey.fromRandom()); } };
+      };
+      const picked = chooseWallet([option]);
+      expect(Array.from(document.querySelectorAll('[data-way]'), (e) => (e as HTMLElement).dataset.way)).toEqual(['phone', 'get']);
+      expect(document.querySelector('.bwx-box')!.textContent).toMatch(/open this page on its own/);
+      (document.querySelector('[data-way="phone"]') as HTMLElement).click();
+      await expect((await picked)!.connect({ identity: false })).resolves.toBeTruthy();
+      expect(shown).toMatch(/<svg/);
+    });
 
   it('another wallet that is there can still be chosen; the ways that can’t work aren’t offered', async () => {
     on(IPHONE);
@@ -422,6 +441,19 @@ describe('what the wallet can say, it says with Connect', () => {
     const r = await signIn(false, true);
     expect(r.links).toHaveLength(1);
     expect(r.asked).toContain('createSignature');
+  });
+  it('they take longer to approve than a challenge lasts: a new one is asked for, and they are signed in', async () => {
+    const relay = new FakeRelay(ORIGIN);
+    const store = memoryStore({ quiet: true });
+    const root = PrivateKey.fromRandom();
+    const challenge = vi.fn((identityKey?: string) => createChallenge({ origin: ORIGIN, identityKey, store }));
+    const r = await signInAndVerify({
+      // The first one has run out by the time they approve.
+      challenge, discoverMs: 10, verify: async (x) => ({ ok: x.nonce === (await challenge.mock.results[0]!.value).nonce ? null : await verifySignIn({ origin: ORIGIN, store, ...x }) }),
+      pairing: { origin: ORIGIN, storage: null, socket: relay.socket, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, root, { v2: true }) },
+    });
+    expect(r.verified.ok).toBe(root.toPublicKey().toString());
+    expect(challenge).toHaveBeenCalledTimes(2);
   });
   it('a server that wants the key first: the old order', async () => {
     const relay = new FakeRelay(ORIGIN);

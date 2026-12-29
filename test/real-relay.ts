@@ -62,14 +62,14 @@ export async function relayHere() {
 }
 
 /** A pairing over that relay, and more tabs of the same site. */
-export async function pairedHere(relay: Awaited<ReturnType<typeof relayHere>>, o: FakePhoneOptions = {}, more: Partial<PairingOptions> = {}, mem = memory()) {
+export async function pairedHere(relay: Awaited<ReturnType<typeof relayHere>>, o: FakePhoneOptions & { root?: PrivateKey } = {}, more: Partial<PairingOptions> = {}, mem = memory()) {
   let phone!: ReturnType<typeof fakePhone>;
   const options = { storage: mem.storage, socket: relay.siteSocket, callTimeoutMs: 20_000, ...more };
   const A = await pairBwalletX({
     origin: ORIGIN,
     onCode: () => {},
     // At once: the link is only given out when a wallet can use it.
-    onLink: (link) => (phone = fakePhone(link, relay.phoneSocket, PrivateKey.fromRandom(), { v2: true, ...o })),
+    onLink: (link) => (phone = fakePhone(link, relay.phoneSocket, o.root ?? PrivateKey.fromRandom(), { v2: true, ...o })),
     ...options,
   });
   const tab = async () => (await restorePairing(options))!;
