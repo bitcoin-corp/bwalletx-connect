@@ -177,7 +177,7 @@ bWalletX is the default on our sites, and no other wallet may take the sign-in f
 3. **No bWalletX → the chooser, "Get bWalletX" first**, then what was detected. Another wallet is connected only when the user picks it, even when it is the only one.
 4. **No localhost probe on load.** "Use Metanet Desktop or another BRC-100 wallet" in the chooser (0.7.0; was "Desktop wallet") looks on localhost:3321 only when tapped, so Chrome's Local Network Access prompt follows a tap. `desktopOption()` (3321 / 3301) is still exported.
 
-`decideWallet(list, { chooser, picker, walletId, fastPath })` is the rule as a pure function; `runConnect`, `BwalletXProvider` and `<bwalletx-signin>` all use it. `chooseWallet(list)` is the sheet of ways (`pickWallet` is the 0.5.5 one, still exported): on a computer **Phone** (scan a QR), **Browser extension** (install it when absent), **Web wallet**, and **Desktop app** only when one answered (`discoverWallets({ probeLocal: true })`, opt-in: Chrome asks for local network access); on a phone **Open the bWalletX app**, **Web wallet**, **Get bWalletX**. The last way used on this device goes first (`rememberedConnectWay()`, localStorage). Other BRC-100 wallets sit under a quiet **Other wallets** link (`showOthers: true` opens them at once). If your site has its own chooser, call `decideWallet` first and show yours only when it answers `{ reason: 'chooser' }`:
+`decideWallet(list, { chooser, picker, walletId, fastPath })` is the rule as a pure function; `runConnect`, `BwalletXProvider` and `<bwalletx-signin>` all use it. `chooseWallet(list)` is the sheet of ways (`pickWallet` is the 0.5.5 one, still exported): on a computer **Phone** (scan a QR), **Browser extension** (install it when absent), **Web wallet**, and **Desktop app** only when one answered (`discoverWallets({ probeLocal: true })`, opt-in: Chrome asks for local network access); on a phone **Open the bWalletX app**, **Web wallet**, **Get bWalletX**. The last way used on this device goes first (`rememberedConnectWay()`, localStorage). Other BRC-100 wallets sit folded under a quiet **Other wallets** link, open from the start when no bWalletX answered (`showOthers: true` always opens them). If your site has its own chooser, call `decideWallet` first and show yours only when it answers `{ reason: 'chooser' }`:
 
 ```ts
 import { discoverWallets, decideWallet, chooseWallet, pairingModal } from '@bwalletx/connect';
@@ -443,7 +443,7 @@ The pairing is saved under `bwalletx.connect.pairing.v1` in `localStorage` by de
 
 ### Disconnect
 
-For your own Disconnect button (`<bwalletx-button>` does this already):
+For your own Disconnect button (`<bwalletx-button>` and the badge menu of `<bwalletx-signin>` do this already):
 
 ```ts
 import { disconnect } from '@bwalletx/connect'; // or window.bWalletXConnect.disconnect
@@ -452,6 +452,12 @@ button.onclick = () => void disconnect();
 ```
 
 It forgets the stored phone pairing, as `clearPairing()` does, and posts `{ type: 'bwallet:disconnect' }` to your page, which the bWalletX extension listens for. The extension then asks before your site can read the identity key again. What else the person allowed your site stays allowed until they remove it in bWalletX. If you hold a paired wallet, `wallet.forget()` tells the phone too. End your own session yourself.
+
+In React, `disconnect()` from `useBwalletX()` ends the page's session and doesn't tell the wallet. `disconnect({ wallet: true })` does both. Use it only from a button the person pressed, never when a session expires:
+
+```tsx
+<button onClick={() => disconnect({ wallet: true })}>Disconnect</button>
+```
 
 - **Only when the person presses Disconnect.** Not when the wallet changed account, not when a session ran out, not on load.
 - **If your app runs in a frame, the page around it must call `disconnect()` itself.** The extension listens only to the page in the tab, so in a frame only the pairing is forgotten. The package never asks the outer page to do it: any frame could send such a message, and a stranger's frame could then sign people out of the site it sits in.

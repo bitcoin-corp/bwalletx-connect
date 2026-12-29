@@ -42,7 +42,9 @@ type Device = keyof typeof DEVICES;
 const SCREENS: [name: string, words: string[], device?: Device][] = [
   ['sheet: no wallet here', ['Connect bWalletX', 'Web wallet', 'Browser extension']],
   ['sheet: the extension is here', ['bWalletX in this browser', 'Yours', 'until BRC-100']],
+  ['sheet: no bWalletX, so other wallets are open', ['Other wallets', 'Yours']],
   ['sheet: other wallets folded', ['Other wallets']],
+  ['sheet: other wallets folded, phone', ['Other wallets'], 'phone'],
   ['sheet: a nasty name', [NASTY]],
   ['sheet: the in-app wallet and a desktop one', ['Recommended', 'Desktop app']],
   ['sheet on Firefox', ['Not for Firefox yet'], 'firefox'],
@@ -69,6 +71,8 @@ const SCREENS: [name: string, words: string[], device?: Device][] = [
   ['app shell', [NASTY.slice(0, 40), '<i>Market</i>', '<b>sub</b>']],
   ['app shell in the wallet, menu open', ['<u>Studio</u>', '← Back to bWalletX']],
 ];
+/** Meant to look different from 0.9.10, where the list was never folded. */
+const CHANGED = ['sheet: other wallets folded', 'sheet: other wallets folded, phone'];
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" fill="#f5b800"/></svg>';
 /** Notes every broken rule and every message this window hears. */
 const WATCH = `window.__bad=[];window.__heard=[];addEventListener('securitypolicyviolation',(e)=>__bad.push(e.effectiveDirective+' '+(e.sample||e.blockedURI)));addEventListener('message',(e)=>__heard.push(e.data));`;
@@ -218,7 +222,28 @@ describe.skipIf(!CHROME)('on a page that allows no markup from strings', { timeo
     const was = await draw(name, device, { rules: null, code: builds(OLD_BUILD) });
     keep(was.picture, 'old');
     await was.context.close();
-    expect(now.picture.equals(was.picture), 'looks as it did').toBe(true);
+    expect(now.picture.equals(was.picture), 'looks as it did').toBe(!CHANGED.includes(name));
+  });
+
+  it('"Other wallets" by keyboard: folded rows are skipped, Enter opens them, Enter folds them', async () => {
+    const s = await draw('sheet: other wallets folded', 'desk');
+    const link = s.page.getByRole('button', { name: 'Other wallets' });
+    const yours = s.page.getByRole('button', { name: 'Yours' });
+    const focused = () => s.page.evaluate(() => document.activeElement?.textContent);
+    expect([await link.getAttribute('aria-expanded'), await yours.isVisible()]).toEqual(['false', false]);
+    await link.focus();
+    await s.page.keyboard.press('Tab');
+    expect(await focused()).toBe('Cancel');
+    await s.page.keyboard.press('Shift+Tab');
+    await s.page.keyboard.press('Enter');
+    expect([await link.getAttribute('aria-expanded'), await yours.isVisible(), await focused()]).toEqual(['true', true, 'Other wallets']);
+    await s.page.keyboard.press('Tab');
+    expect(await focused()).toContain('Yours');
+    await s.page.keyboard.press('Shift+Tab');
+    await s.page.keyboard.press('Enter');
+    expect([await link.getAttribute('aria-expanded'), await yours.isVisible()]).toEqual(['false', false]);
+    await s.clean();
+    await s.context.close();
   });
 
   it('and on a site with no rules at all', async () => {

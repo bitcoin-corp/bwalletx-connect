@@ -7,8 +7,11 @@
   look the same. A page that enforces it should set `hosted: false`: adding a script by its address needs a policy (README,
   "Page rules").
 - **`disconnect()`** for your own Disconnect button. It forgets a phone pairing and tells the bWalletX extension that this
-  site disconnected. `<bwalletx-button>` uses it. Call it only when the person presses Disconnect. In a frame, the outer
+  site disconnected. `<bwalletx-button>` and Disconnect in the `<bwalletx-signin>` badge menu use it. Call it only when the person presses Disconnect. In a frame, the outer
   page has to call it (README, "Disconnect").
+- React: `disconnect({ wallet: true })` also tells the wallet. Plain `disconnect()` still only ends the page's session.
+- **"Other wallets" on the Connect sheet is folded until it is pressed**, as it was meant to be. Pressed again, it folds. It is
+  open from the start when no bWalletX answered.
 - `markSvg`, `qrSvg` and the shell's `ICONS` still give markup, for pages that use them.
 
 ## 0.9.10 (29 Dec 2026)

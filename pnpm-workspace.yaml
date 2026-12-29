@@ -2,5 +2,7 @@
 allowBuilds:
   esbuild: true
 # pnpm 10 (CI) reads this list instead of allowBuilds.
+minimumReleaseAgeExclude:
+  - '@bwalletx/connect@0.9.8'
 onlyBuiltDependencies:
   - esbuild

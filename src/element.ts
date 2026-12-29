@@ -77,6 +77,7 @@ import { signInAndVerify, type Challenge } from './signin.js';
 import { requestAccess, type AccessChallengeLike } from './access-client.js';
 import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
+import { disconnect } from './disconnect.js';
 import { draw, h, svgNode, svgText, type Shape } from './dom.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
@@ -597,6 +598,7 @@ function createClass(): CustomElementConstructor {
       });
       const out = item('Disconnect', () => {
         close(false);
+        void disconnect(); // always a press, so the wallet is told too
         void this.signOut();
       });
       const items = [copy, out];

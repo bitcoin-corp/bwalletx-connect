@@ -222,7 +222,7 @@ describe('the chooser', () => {
 
   const ways = () => Array.from(document.querySelectorAll<HTMLElement>('[data-bwx-chooser] [data-way]')).map((e) => e.dataset.way);
 
-  it('without bWalletX (computer): Phone, Browser extension (install), Web wallet; other wallets folded', async () => {
+  it('without bWalletX (computer): Phone, Browser extension (install), Web wallet; other wallets open, so nobody is stuck', async () => {
     yours();
     const list = await discoverWallets({ ms: 20, pairing: { onLink: () => undefined, onCode: () => undefined } });
     const p = chooseWallet(list);
@@ -230,12 +230,15 @@ describe('the chooser', () => {
     const ext = document.querySelector<HTMLAnchorElement>('[data-way=extension]')!;
     expect(ext.tagName).toBe('A');
     expect(ext.href).toBe('https://bwalletx.com/extension');
-    // Other wallets (Yours, then Metanet Desktop) sit under a quiet link, folded.
+    // Other wallets (Yours, then Metanet Desktop) sit under a quiet link, open: no bWalletX is here.
     const more = document.querySelector<HTMLElement>('[data-bwx-others]')!;
-    expect(more.hidden).toBe(true);
+    const link = document.querySelector<HTMLElement>('[data-bwx-other-wallets]')!;
+    expect([more.hidden, link.getAttribute('aria-expanded'), link.getAttribute('aria-controls')]).toEqual([false, 'true', more.id]);
     expect(rows().slice(-2)).toEqual(['io.yours', 'metanet']); // 0.7.0: the Metanet row replaces "Desktop wallet"
-    document.querySelector<HTMLElement>('[data-bwx-other-wallets]')!.click();
-    expect(more.hidden).toBe(false);
+    link.click();
+    expect([more.hidden, link.getAttribute('aria-expanded')]).toEqual([true, 'false']);
+    link.click();
+    expect([more.hidden, link.getAttribute('aria-expanded')]).toEqual([false, 'true']);
     expect(document.body.textContent).toContain('Some features need bWalletX.');
     document.querySelector<HTMLElement>('[data-wallet="io.yours"]')!.click();
     expect((await p)?.id).toBe('io.yours');
@@ -404,7 +407,6 @@ describe('<bwalletx-signin>: fast path, chooser, "Other wallets"', () => {
     const first = document.querySelector<HTMLElement>('[data-bwx-chooser] [data-way]')!;
     expect(first.dataset.way).toBe('phone');
     expect(y.calls).toEqual([]);
-    document.querySelector<HTMLElement>('[data-bwx-other-wallets]')!.click();
     document.querySelector<HTMLElement>('[data-wallet="io.yours"]')!.click();
     await until(() => el.state === 'signed-in');
     expect(y.calls).toContain('createSignature');

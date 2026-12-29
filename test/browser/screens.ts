@@ -44,7 +44,9 @@ async function shell(inWallet: boolean) {
 const SCREENS: Record<string, () => unknown> = {
   'sheet: no wallet here': () => void c().chooseWallet([pair()]),
   'sheet: the extension is here': () => void c().chooseWallet([ext(), pair(), other('Yours', DOT), handcash()], { showOthers: true }),
-  'sheet: other wallets folded': () => void c().chooseWallet([pair(), other('Yours', DOT)]),
+  'sheet: no bWalletX, so other wallets are open': () => void c().chooseWallet([pair(), other('Yours', DOT)]),
+  'sheet: other wallets folded': () => void c().chooseWallet([ext(), pair(), other('Yours', DOT)]),
+  'sheet: other wallets folded, phone': () => void c().chooseWallet([{ ...ext(), id: 'in-app', substrate: 'in-app' }, pair(), other('Yours', DOT)]),
   'sheet: a nasty name': () => void c().chooseWallet([pair(), other(NASTY)], { showOthers: true, title: NASTY }),
   'sheet: the in-app wallet and a desktop one': () => void c().chooseWallet([{ ...ext(), id: 'in-app', substrate: 'in-app' }, pair(), { ...other('Desk'), id: c().DESKTOP_OPTION_ID, substrate: 'json-api' }]),
   'sheet on Firefox': () => void c().chooseWallet([pair()]),

@@ -138,6 +138,7 @@ a.bwx-btn{display:block;text-align:center;text-decoration:none;box-sizing:border
 .bwx-primary{background:linear-gradient(180deg,#fcd34d,#f59e0b);color:#000;border:0;font-weight:700;min-height:48px;padding:13px 12px}
 .bwx-stack{display:flex;flex-direction:column;gap:8px}
 .bwx-list{display:flex;flex-direction:column;gap:8px}
+.bwx-list[hidden]{display:none}
 .bwx-opt{display:flex;align-items:center;gap:10px;text-align:left}
 .bwx-opt img{width:24px;height:24px;border-radius:6px}
 .bwx-tag{margin-left:auto;font-size:11px;color:#8d866f;white-space:nowrap}
@@ -407,7 +408,7 @@ function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string
  *   - phone: Open the bWalletX app · Web wallet · Get bWalletX.
  * bWalletX in the app's own browser (in-app or its frame) is a gold first row. Every other wallet (other BRC-100
  * wallets that were detected, "Use Metanet Desktop or another BRC-100 wallet" on computers, app-supplied options with
- * HandCash last) sits under a quiet "Other wallets" link. Resolves with the chosen option, or null when closed. The
+ * HandCash last) is folded under a quiet "Other wallets" link, open when no bWalletX answered. Resolves with the chosen option, or null when closed. The
  * phone, app and web rows all resolve with the phone-pairing option; pairingModal then shows the QR, the app link or
  * the web wallet link. "Get bWalletX" and "install the extension" are links and leave the sheet open.
  */
@@ -494,12 +495,13 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
     }
     ui.box.append(list);
 
-    // Other wallets: quiet, folded. Detected BRC-100 wallets, Metanet Desktop (computers), then app-supplied options.
+    // Other wallets: quiet, folded behind a link. Detected BRC-100 wallets, Metanet Desktop (computers), then app-supplied
+    // options. Open from the start when no bWalletX answered here, so nobody is stuck.
     const others = chooserOrder(options.filter((w) => !w.isBwalletX && w !== desktop));
     const metanet = o.desktop !== false && metanetOffered() && !options.some((w) => w.substrate === 'json-api' || w.substrate === 'cicada');
     if (others.length || metanet) {
       const more = el('div', 'bwx-list');
-      more.hidden = true;
+      more.id = 'bwx-others';
       more.dataset.bwxOthers = '';
       for (const w of others) {
         const tag = w.kind === 'handcash' ? 'until BRC-100' : w.kind === 'brc100' ? 'Fewer features' : undefined;
@@ -518,13 +520,15 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       const toggle = el('button', 'bwx-lnk', 'Other wallets');
       toggle.type = 'button';
       toggle.dataset.bwxOtherWallets = '';
-      toggle.onclick = () => {
-        more.hidden = false;
-        toggle.remove();
+      toggle.setAttribute('aria-controls', more.id);
+      const open = (yes: boolean) => {
+        more.hidden = !yes;
+        toggle.setAttribute('aria-expanded', String(yes));
       };
-      // Opened from "Other wallets" (the user asked for them): show them straight away.
-      if (o.showOthers) more.hidden = false;
-      else ui.box.append(toggle);
+      toggle.onclick = () => open(more.hidden);
+      open(o.showOthers || !present.length);
+      // Opened from "Other wallets" (the user asked for them): no link, just the list.
+      if (!o.showOthers) ui.box.append(toggle);
       ui.box.append(more);
     }
     const row = el('div', 'bwx-row');
