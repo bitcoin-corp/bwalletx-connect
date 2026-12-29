@@ -441,6 +441,21 @@ It returns `{ identityKey, signature, nonce, method, wallet }`. Post the first t
 
 The pairing is saved under `bwalletx.connect.pairing.v1` in `localStorage` by default. It holds a random pairing key (not a wallet key), the wallet's pairing public key, the channel, and the message counters. To store it elsewhere, pass `storage` (anything with `getItem`, `setItem` and `removeItem`, sync or async). Pass `storage: null` to keep it in memory only.
 
+### Disconnect
+
+For your own Disconnect button (`<bwalletx-button>` does this already):
+
+```ts
+import { disconnect } from '@bwalletx/connect'; // or window.bWalletXConnect.disconnect
+
+button.onclick = () => void disconnect();
+```
+
+It forgets the stored phone pairing, as `clearPairing()` does, and posts `{ type: 'bwallet:disconnect' }` to your page, which the bWalletX extension listens for. The extension then asks before your site can read the identity key again. What else the person allowed your site stays allowed until they remove it in bWalletX. If you hold a paired wallet, `wallet.forget()` tells the phone too. End your own session yourself.
+
+- **Only when the person presses Disconnect.** Not when the wallet changed account, not when a session ran out, not on load.
+- **If your app runs in a frame, the page around it must call `disconnect()` itself.** The extension listens only to the page in the tab, so in a frame only the pairing is forgotten. The package never asks the outer page to do it: any frame could send such a message, and a stranger's frame could then sign people out of the site it sits in.
+
 ### Frame order
 
 The phone sends a plain `hello` and then, as soon as the user taps Connect, an encrypted `ready`. An async `onmessage` handler that is still deriving the key from `hello` when `ready` arrives drops `ready`, and pairing never finishes. This package handles frames one at a time in arrival order (`inOrder`). `test/pair.test.ts` reproduces the race.
@@ -492,6 +507,19 @@ Exports and types are unchanged. To opt out, use any one of these:
 `connectRuntime()` says which copy a page is running. The hosted script only finds the wallet and asks it to sign or
 pay. It never holds the visitor's wallet keys. [docs/HOSTED.md](docs/HOSTED.md) covers the design, the threat model
 and the release and canary flow.
+
+## Page rules (CSP and Trusted Types)
+
+Nothing here writes markup from a string, starts a worker or runs text as code. So a page can enforce Trusted Types and allow no policy at all:
+
+```
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:;
+  connect-src 'self' https://pay.bwallet.space wss://relay.bwallet.space; require-trusted-types-for 'script'; trusted-types 'none'
+```
+
+- **Set `hosted: false`** (`configureConnect({ hosted: false })`, or `<html data-bwalletx-hosted="off">`) and update through npm, or serve the script file yourself. The npm build adds the hosted script by its address, which needs a policy. If you leave it on, the browser refuses it, reports one violation, and your own copy runs.
+- `style-src` needs `'unsafe-inline'`, because the sheets and buttons carry their own styles.
+- `img-src` covers the pictures of wallets and accounts. Without it those are missing and everything else works.
 
 ## bApp shell
 
@@ -548,6 +576,7 @@ API: `validateManifest(json)` → `{ok, manifest, errors}`, `parseManifest`, `lo
 
 ```sh
 pnpm test        # unit tests: challenge/verify, frame order, reload, sign-in paths
+pnpm test:chrome # every screen in Chrome with Trusted Types enforced: CHROME=<path>, after pnpm build
 pnpm test:live   # pairs with a simulated phone over the real relay.bwallet.space
 ```
 

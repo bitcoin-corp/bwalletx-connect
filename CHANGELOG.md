@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.11 (not released yet)
+
+- **Works on pages that enforce Trusted Types** (`require-trusted-types-for 'script'`), with no policy needed. The sheets,
+  the buttons, the badge menu and the app shell are now drawn with DOM nodes and text, never with markup in a string. They
+  look the same. A page that enforces it should set `hosted: false`: adding a script by its address needs a policy (README,
+  "Page rules").
+- **`disconnect()`** for your own Disconnect button. It forgets a phone pairing and tells the bWalletX extension that this
+  site disconnected. `<bwalletx-button>` uses it. Call it only when the person presses Disconnect. In a frame, the outer
+  page has to call it (README, "Disconnect").
+- `markSvg`, `qrSvg` and the shell's `ICONS` still give markup, for pages that use them.
+
 ## 0.9.10 (29 Dec 2026)
 
 - **A payment whose sending is unclear is no longer reported as declined.** `pay`, `tip` and `buyToken` read

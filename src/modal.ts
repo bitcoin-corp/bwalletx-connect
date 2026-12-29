@@ -6,7 +6,8 @@ import qrcode from 'qrcode-generator';
 import type { PairingOptions } from './pair.js';
 import { isLocalDesktop, type WalletOption } from './wallets.js';
 import { metanetOffered, metanetOption, METANET_NOTE } from './metanet.js';
-import { GET_URL, markSvg } from './element.js';
+import { GET_URL, markNode } from './element.js';
+import { svgNode } from './dom.js';
 import { chooserOrder, isPresentBwalletX, substrateOf } from './choice.js';
 import { isTouchDevice } from './device.js';
 import { browserHint } from './protocol.js';
@@ -179,12 +180,26 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
-/** An SVG QR code for `text` (error correction M). */
-export function qrSvg(text: string): string {
+function qrFor(text: string) {
   const q = qrcode(0, 'M');
   q.addData(text);
   q.make();
-  return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  return q;
+}
+const QR = { cellSize: 4, margin: 2 };
+
+/** An SVG QR code for `text` (error correction M), as markup. */
+export function qrSvg(text: string): string {
+  return qrFor(text).createSvgTag({ ...QR, scalable: true });
+}
+
+/** The same QR code as an element: what createSvgTag writes, drawn. */
+export function qrNode(text: string): SVGElement {
+  const q = qrFor(text), n = q.getModuleCount(), { cellSize: c, margin } = QR, size = n * c + margin * 2;
+  let d = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x * c + margin},${y * c + margin}l${c},0 0,${c} -${c},0 0,-${c}z `;
+  return svgNode(['svg', { version: '1.1', viewBox: `0 0 ${size} ${size}`, preserveAspectRatio: 'xMinYMin meet' },
+    ['rect', { width: '100%', height: '100%', fill: 'white', cx: 0, cy: 0 }], ['path', { d, stroke: 'transparent', fill: 'black' }]]);
 }
 
 
@@ -288,7 +303,7 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
       }
       const p = el('p', '', 'Scan with bWalletX on your phone, or paste the link into web.bwalletx.com.');
       const qr = el('div', 'bwx-qr');
-      qr.innerHTML = qrSvg(link);
+      qr.append(qrNode(link));
       const row = el('div', 'bwx-row');
       const copy = el('button', 'bwx-btn', 'Copy link');
       copy.onclick = () => void navigator.clipboard?.writeText(link).then(() => (copy.textContent = 'Copied'));
@@ -366,7 +381,7 @@ function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string
   b.dataset.wallet = w.id;
   if (w.isBwalletX) {
     const mk = el('span', 'bwx-mk');
-    mk.innerHTML = markSvg(18);
+    mk.append(markNode(18));
     b.append(mk);
   } else if (w.icon) {
     const img = el('img');
@@ -433,7 +448,7 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       a.rel = 'noopener';
       a.dataset.wallet = id;
       const mk = el('span', 'bwx-mk');
-      mk.innerHTML = markSvg(18);
+      mk.append(markNode(18));
       const t = el('span', 'bwx-txt');
       t.append(el('b', '', title), el('small', '', sub));
       a.append(mk, t);

@@ -77,6 +77,7 @@ import { signInAndVerify, type Challenge } from './signin.js';
 import { requestAccess, type AccessChallengeLike } from './access-client.js';
 import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
+import { draw, h, svgNode, svgText, type Shape } from './dom.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
 import { hasReturnFragment, onPageWake, resumeReturnedPairing } from './pair.js';
@@ -103,10 +104,19 @@ export function signinText(label: SigninLabel = 'signin', brand: SigninBrand = '
 
 let uid = 0;
 /** The gold "b" (bwalletx-site/logo.svg). Ids are unique per copy so several marks can share a page. */
-export function markSvg(px = 20): string {
+function markShape(px: number): Shape {
   const n = ++uid;
-  return `<svg viewBox="23 8 74 100" width="${Math.round(px * 0.74)}" height="${px}" aria-hidden="true" focusable="false"><defs><linearGradient id="bwxg${n}" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="105"><stop offset="0" stop-color="#FFE58A"/><stop offset=".55" stop-color="#FFD24D"/><stop offset="1" stop-color="#C98F00"/></linearGradient><mask id="bwxh${n}"><rect width="140" height="140" fill="#fff"/><circle cx="60" cy="72" r="15" fill="#000"/></mask></defs><g fill="url(#bwxg${n})" mask="url(#bwxh${n})"><polygon points="45,12 45,76 27,76 27,30"/><circle cx="60" cy="72" r="33"/></g></svg>`;
+  return ['svg', { viewBox: '23 8 74 100', width: Math.round(px * 0.74), height: px, 'aria-hidden': 'true', focusable: 'false' },
+    ['defs', {},
+      ['linearGradient', { id: `bwxg${n}`, gradientUnits: 'userSpaceOnUse', x1: 0, y1: 12, x2: 0, y2: 105 },
+        ['stop', { offset: '0', 'stop-color': '#FFE58A' }], ['stop', { offset: '.55', 'stop-color': '#FFD24D' }], ['stop', { offset: '1', 'stop-color': '#C98F00' }]],
+      ['mask', { id: `bwxh${n}` }, ['rect', { width: 140, height: 140, fill: '#fff' }], ['circle', { cx: 60, cy: 72, r: 15, fill: '#000' }]]],
+    ['g', { fill: `url(#bwxg${n})`, mask: `url(#bwxh${n})` }, ['polygon', { points: '45,12 45,76 27,76 27,30' }], ['circle', { cx: 60, cy: 72, r: 33 }]]];
 }
+/** The gold "b" as an element. */
+export const markNode = (px = 20): SVGElement => svgNode(markShape(px));
+/** The gold "b" as markup, for your own page. */
+export const markSvg = (px = 20): string => svgText(markShape(px));
 
 export const SIGNIN_CSS = `
 :host{display:inline-block;vertical-align:middle;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -233,8 +243,9 @@ export const SWITCH_NOTE = 'Some features need bWalletX';
 export const CONTINUE_OTHER_LABEL = 'Continue with your wallet';
 
 /** A neutral wallet glyph: the button must not show bWalletX's "b" when the tap goes to another wallet. */
-function walletGlyph(px: number): string {
-  return `<svg viewBox="0 0 24 24" width="${px}" height="${px}" aria-hidden="true" focusable="false" fill="none" stroke="#FFD24D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 6v12a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-3"/></svg>`;
+function walletGlyph(px: number): SVGElement {
+  return svgNode(['svg', { viewBox: '0 0 24 24', width: px, height: px, 'aria-hidden': 'true', focusable: 'false', fill: 'none', stroke: '#FFD24D', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+    ['path', { d: 'M19 7V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2' }], ['path', { d: 'M3 6v12a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-3' }]]);
 }
 
 /** Optional OAuth parameters for authorize-url mode. auth.bwalletx.com is planned, not live. */
@@ -438,7 +449,6 @@ function createClass(): CustomElementConstructor {
     #render() {
       const size = (this.#attr('size') ?? 'lg') as SigninSize;
       const brand: SigninBrand = this.#attr('brand') === 'bWallet' ? 'bWallet' : 'bWalletX';
-      const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
       const state = this.state;
       const acct = this.account;
 
@@ -447,10 +457,14 @@ function createClass(): CustomElementConstructor {
         const name = accountLabel(acct);
         const avatar = acct.avatarUrl ?? avatarUrlFor(acct.identityKey);
         const initial = (name.replace(/^\$/, '').charAt(0) || 'b').toUpperCase();
-        this.#root.innerHTML = `<style>${SIGNIN_CSS}</style><button type="button" class="chip" part="button chip" aria-haspopup="menu" aria-expanded="${this.#menu ? 'true' : 'false'}" aria-label="Signed in with bWalletX as ${esc(name)}. Account menu" title="Signed in as ${esc(name)}"><span class="av" part="avatar" aria-hidden="true">${esc(initial)}${avatar ? `<img alt="" src="${esc(avatar)}" referrerpolicy="no-referrer">` : ''}</span><span class="name" part="label">${esc(name)}</span><span class="dot" part="dot" aria-hidden="true"></span></button>`;
-        const img = this.#root.querySelector('img');
-        if (img) img.addEventListener('error', () => img.remove(), { once: true });
-        const chip = this.button!;
+        // referrerpolicy before src: the picture is asked for as soon as src is set.
+        const img = avatar ? h('img', { alt: '', referrerpolicy: 'no-referrer', src: avatar }) : null;
+        img?.addEventListener('error', () => img.remove(), { once: true });
+        const chip = h('button', { type: 'button', class: 'chip', part: 'button chip', 'aria-haspopup': 'menu', 'aria-expanded': this.#menu ? 'true' : 'false', 'aria-label': `Signed in with bWalletX as ${name}. Account menu`, title: `Signed in as ${name}` },
+          h('span', { class: 'av', part: 'avatar', 'aria-hidden': 'true' }, initial, img),
+          h('span', { class: 'name', part: 'label' }, name),
+          h('span', { class: 'dot', part: 'dot', 'aria-hidden': 'true' }));
+        draw(this.#root, h('style', {}, SIGNIN_CSS), chip);
         chip.addEventListener('click', () => (this.#menu ? this.#menu.close(true) : this.#openMenu()));
         chip.addEventListener('keydown', (e) => {
           if ((e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') && !this.#menu) {
@@ -480,44 +494,39 @@ function createClass(): CustomElementConstructor {
       const webUrl = this.#attr('web-url') ?? WEB_WALLET_URL;
       const errText = error ? (this.#controlled ? this.#attr('error') : this.#error) || 'Sign-in failed' : '';
 
-      const label = size === 'icon' ? '' : `<span class="txt" part="text"><b part="label">${esc(text)}</b>${subtitle ? `<small part="subtitle">${esc(subtitle)}</small>` : ''}</span>`;
-      const mark = loading ? '<span class="spin" aria-hidden="true"></span>' : elsewhere ? walletGlyph(markPx - 4) : markSvg(markPx);
+      const link = (act: string, part: string, words: string, run: () => void, title?: string) => {
+        const b = h('button', { type: 'button', class: 'lnk', 'data-act': act, part, title }, words);
+        b.addEventListener('click', run);
+        return b;
+      };
+      const label = size !== 'icon' && h('span', { class: 'txt', part: 'text' }, h('b', { part: 'label' }, text), !!subtitle && h('small', { part: 'subtitle' }, subtitle));
+      const mark = loading ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : elsewhere ? walletGlyph(markPx - 4) : markNode(markPx);
       const otherOff = this.#attr('other-wallets') === 'off';
-      const otherLink = '<button type="button" class="lnk" data-act="other" part="other-wallets-link">Other wallets</button>';
-      const nf = this.#notFound
-        ? `<p class="nf" part="not-found" role="status">bWalletX wasn't found in this browser. <a href="${esc(getUrl)}" target="_blank" rel="noopener">Get ${brand}</a> or <a href="${esc(webUrl)}" target="_blank" rel="noopener">use the web wallet</a>.${otherOff ? '' : ` ${otherLink}`}</p>`
-        : '';
-      const ow = !this.#notFound && !pending && !restoring && this.#otherWalletsShown(size) ? `<p class="ow" part="other-wallets">${otherLink}</p>` : '';
-      const sw = !pending && !restoring && this.#switchNoteShown(size)
-        ? `<p class="sw" part="switch-note">${esc(SWITCH_NOTE)} · <button type="button" class="lnk" data-act="switch" part="switch-link">Switch</button></p>`
-        : '';
-      const err = error ? `<p class="err" part="error" role="alert">${esc(errText)}</p>` : '';
+      const otherLink = () => link('other', 'other-wallets-link', 'Other wallets', () => void this.otherWallets());
+      const away = (href: string, words: string) => h('a', { href, target: '_blank', rel: 'noopener' }, words);
+      const nf = this.#notFound && h('p', { class: 'nf', part: 'not-found', role: 'status' }, 'bWalletX wasn\'t found in this browser. ', away(getUrl, `Get ${brand}`), ' or ', away(webUrl, 'use the web wallet'), '.', !otherOff && ' ', !otherOff && otherLink());
+      const ow = !this.#notFound && !pending && !restoring && this.#otherWalletsShown(size) && h('p', { class: 'ow', part: 'other-wallets' }, otherLink());
+      const sw = !pending && !restoring && this.#switchNoteShown(size) && h('p', { class: 'sw', part: 'switch-note' }, `${SWITCH_NOTE} · `, link('switch', 'switch-link', 'Switch', () => void this.switchToBwalletX()));
+      const err = error && h('p', { class: 'err', part: 'error', role: 'alert' }, errText);
       // 0.7.0: the Metanet link (its own tap only) and, when Metanet is remembered here, "Not you? Use another wallet".
       const mnHere = this.#metanetShown(size);
       const mnRemembered = mnHere && (pending ? this.#metanetPending() : !restoring && this.#walletType() === METANET_TYPE);
-      const notYou = `<button type="button" class="lnk" data-act="not-you" part="not-you-link">${esc(NOT_YOU_LABEL)}</button>`;
-      const mn = !mnHere
-        ? ''
-        : pending
-          ? mnRemembered ? `<p class="mn" part="metanet">${esc(METANET_REMEMBERED_NOTE)} ${notYou}</p>` : ''
-          : restoring
-            ? ''
-            : `<p class="mn" part="metanet"><button type="button" class="lnk" data-act="metanet" part="metanet-link" title="Connects to Metanet Desktop on this computer, never to a browser extension.">${esc(METANET_LABEL)}</button><small>${esc(METANET_NOTE)}</small>${mnRemembered ? `<small>${esc(METANET_REMEMBERED_NOTE)} ${notYou}</small>` : ''}</p>`;
+      const notYou = () => link('not-you', 'not-you-link', NOT_YOU_LABEL, () => this.notYou());
+      const mn = mnHere && (pending
+        ? mnRemembered && h('p', { class: 'mn', part: 'metanet' }, `${METANET_REMEMBERED_NOTE} `, notYou())
+        : !restoring && h('p', { class: 'mn', part: 'metanet' },
+          link('metanet', 'metanet-link', METANET_LABEL, () => void this.useMetanet(), 'Connects to Metanet Desktop on this computer, never to a browser extension.'),
+          h('small', {}, METANET_NOTE),
+          mnRemembered && h('small', {}, `${METANET_REMEMBERED_NOTE} `, notYou())));
       const compact = size === 'sm' || size === 'icon';
-      const note = pending && !compact ? `<p class="note" part="note">${esc(PENDING_NOTE)}</p>` : '';
+      const note = pending && !compact && h('p', { class: 'note', part: 'note' }, PENDING_NOTE);
       // A wallet found at once connects with no question; this is the way out of it (owner, 2 Dec 2026).
-      const aw = pending && this.#fast && !this.#controlled
-        ? `<p class="ow" part="another-way"><button type="button" class="lnk" data-act="another" part="another-way-link">${esc(ANOTHER_WAY_LABEL)}</button></p>`
-        : '';
-      const status = pending ? `<span class="sr" role="status">${esc(pendingLabel)}</span>` : loading ? '<span class="sr" role="status">Connecting to bWalletX…</span>' : '';
-      this.#root.innerHTML = `<style>${SIGNIN_CSS}</style>${err}<button type="button" part="button" aria-label="${esc(aria)}" title="${esc(subtitle ? `${text} (${subtitle})` : text)}"${disabled ? ' disabled' : ''}${loading ? ' aria-busy="true"' : ''}><span class="mark" part="mark">${mark}</span>${label}</button>${status}${note}${aw}${sw}${mn}${ow}${nf}`;
-      this.button!.addEventListener('click', () => void this.#click());
-      for (const l of Array.from(this.#root.querySelectorAll<HTMLElement>('[data-act=other]'))) l.addEventListener('click', () => void this.otherWallets());
-      this.#root.querySelector<HTMLElement>('[data-act=switch]')?.addEventListener('click', () => void this.switchToBwalletX());
-      this.#root.querySelector<HTMLElement>('[data-act=metanet]')?.addEventListener('click', () => void this.useMetanet());
-      this.#root.querySelector<HTMLElement>('[data-act=not-you]')?.addEventListener('click', () => this.notYou());
-      this.#root.querySelector<HTMLElement>('[data-act=another]')?.addEventListener('click', () => void this.anotherWay());
-      bindPrewarm(this.button!);
+      const aw = pending && this.#fast && !this.#controlled && h('p', { class: 'ow', part: 'another-way' }, link('another', 'another-way-link', ANOTHER_WAY_LABEL, () => void this.anotherWay()));
+      const status = (pending || loading) && h('span', { class: 'sr', role: 'status' }, pending ? pendingLabel : 'Connecting to bWalletX…');
+      const button = h('button', { type: 'button', part: 'button', 'aria-label': aria, title: subtitle ? `${text} (${subtitle})` : text, disabled, 'aria-busy': loading && 'true' }, h('span', { class: 'mark', part: 'mark' }, mark), label);
+      button.addEventListener('click', () => void this.#click());
+      draw(this.#root, h('style', {}, SIGNIN_CSS), err, button, status, note, aw, sw, mn, ow, nf);
+      bindPrewarm(button);
       // A nav-sized button has no room for the line: it shows in a body-level tip under the button instead, so an
       // overflow:hidden header can't clip it and the header doesn't grow.
       if (pending && compact) this.#showTip(PENDING_NOTE);
@@ -533,7 +542,7 @@ function createClass(): CustomElementConstructor {
         const host = document.createElement('div');
         host.setAttribute('data-bwalletx-tip', '');
         const root = host.attachShadow({ mode: 'open' });
-        root.innerHTML = `<style>${MENU_CSS}</style><div class="tip" role="note"></div>`;
+        draw(root, h('style', {}, MENU_CSS), h('div', { class: 'tip', role: 'note' }));
         document.body.appendChild(host);
         this.#tip = host;
       }
