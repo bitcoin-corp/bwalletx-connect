@@ -137,7 +137,20 @@ const r = await pay(wallet, { to: identityKeyHex, sats: 100 });            // BR
 await buyToken(wallet, { token: '$BOASE', amount: 100, quote: (q) => fetch('/api/quote', { method: 'POST', body: JSON.stringify(q) }).then((x) => x.json()) });
 ```
 
-Each call makes one `createAction`, and nothing is ever retried. Failures throw a `PaymentError` with a `code` (`BAD_REQUEST`, `RESOLVE_FAILED`, `RATE_FAILED`, `WALLET_REJECTED`, `WALLET_ERROR`, `NOT_SUPPORTED`, `INSUFFICIENT_FUNDS`). A wallet with no coins for the fee (0.7.0: the SDK's `WERR_INSUFFICIENT_FUNDS`, also over Metanet Desktop's JSON API, or a wallet's own "insufficient funds") gives `INSUFFICIENT_FUNDS` with `maybeSent: false` and one plain line you can show as is: "Your wallet doesn't have enough to cover this payment and its small network fee. Add a little and try again." (`NO_COINS_TEXT`; `isInsufficientFunds(e)` for your own calls). When `maybeSent` is true, the wallet may already have broadcast the payment, so check before you ask the user again. That includes a call that timed out in the bWalletX frame (`XDM_RESPONSE_TIMEOUT_MS`, 10 minutes, 0.8.0): the sheet may still be open and the wallet can still send it, so reconcile on your server (`verifyPayment`, or your own payment record) before offering a retry, and deliver only after server-side verification. Browsers often can't resolve paymails themselves because of CORS, so pass `resolvePaymail` to do it on your server.
+Each call makes one `createAction`, and nothing is ever retried. Failures throw a `PaymentError` with a `code` (`BAD_REQUEST`, `RESOLVE_FAILED`, `RATE_FAILED`, `WALLET_REJECTED`, `WALLET_ERROR`, `NOT_SUPPORTED`, `INSUFFICIENT_FUNDS`, `ANOTHER_WALLET`). A wallet with no coins for the fee (0.7.0: the SDK's `WERR_INSUFFICIENT_FUNDS`, also over Metanet Desktop's JSON API, or a wallet's own "insufficient funds") gives `INSUFFICIENT_FUNDS` with `maybeSent: false` and one plain line you can show as is: "Your wallet doesn't have enough to cover this payment and its small network fee. Add a little and try again." (`NO_COINS_TEXT`; `isInsufficientFunds(e)` for your own calls). When `maybeSent` is true, the wallet may already have broadcast the payment, so check before you ask the user again. That includes a call that timed out in the bWalletX frame (`XDM_RESPONSE_TIMEOUT_MS`, 10 minutes, 0.8.0): the sheet may still be open and the wallet can still send it, so reconcile on your server (`verifyPayment`, or your own payment record) before offering a retry, and deliver only after server-side verification. Browsers often can't resolve paymails themselves because of CORS, so pass `resolvePaymail` to do it on your server.
+
+**Only the connected account pays.** A person can change account in the wallet at any time. So right before each payment the
+wallet is asked for its identity key, and that is compared with the account the page is connected as. Another account, no
+answer within 2 minutes, or a failed answer: the payment stops, with `maybeSent: false`. For another account the code is
+`ANOTHER_WALLET`: ask the person to change back in the wallet, or to connect again. `pay`, `tip`, `buyToken`, a paired
+wallet and the wallet `BwalletXProvider` gives you do this, also for your own `createAction` and `signAction` on those two.
+
+- On any other wallet object, call `await confirmAccount(wallet)` right before your own `createAction`.
+- Signing in and connecting say which account it is. If you show an account from somewhere else, such as your own session,
+  say so with `connectedAs(wallet, identityKey)`. Without a known account there is nothing to compare.
+- A HandCash payer has no identity key to ask for, so this doesn't apply to it.
+- On a phone, a payment is now two messages to the wallet. If the browser stops the page while the wallet is in front, the
+  payment goes out when the person is back on the page, and they open the wallet once more to approve it.
 
 **Verify payments on your server.** A txid or BEEF that comes back to the page is only what the page was told: a
 browser extension, a modified page or (before 0.5.2) a parent frame posing as the wallet can return a fake one.
@@ -478,6 +491,7 @@ It returns `{ identityKey, signature, nonce, method, wallet }`. Post the first t
 | `clearPairing()` | Delete the stored pairing, whichever it is, and end a return that is still being finished. The wallet isn't told: `wallet.forget()` does that. The provider's `disconnect()` and `<bwalletx-signin>` do both. |
 | `wallet.close()` / `wallet.forget()` | On a paired wallet: close the socket, or unpair and delete it. |
 | `connectBwalletX(opts)` | The wallet-finding half of `signInWithBwalletX`. |
+| `connectedAs(wallet, identityKey)` / `confirmAccount(wallet)` | Say which account the page shows; check that it is the one open in the wallet. See Payments. |
 | `renderButton(el, { onClick?, subtitle? })` | Draws the gold button into `el`. |
 | `inOrder(handler)` | Wraps an async WebSocket handler so frames run one at a time, in order. |
 
@@ -490,6 +504,9 @@ The pairing is saved under `bwalletx.connect.pairing.v1` in `localStorage` by de
 Tabs with the same pairing share one connection. The tab that has it sends for the others and passes their answers back, so
 use the wallet from any tab, at the same time. A call that was sent and never answered fails with code `NO_ANSWER_MAYBE_SENT`: it may have
 happened: check before you ask for a payment again. It is never sent twice for you.
+
+When a paired wallet's `createAction` or `signAction` fails without an answer from the wallet, the error carries `maybeSent`:
+`false` when it never left this page, `true` with `NO_ANSWER_MAYBE_SENT`. An error the wallet itself answered with has no such field.
 
 When another wallet is connected in another tab, this tab doesn't change to it: its calls fail with code `ANOTHER_WALLET`,
 and the provider and `<bwalletx-signin>` go to signed out here. The site's session belongs to the newer sign-in by then. If

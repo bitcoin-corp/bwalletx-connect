@@ -74,5 +74,7 @@ export async function pairedHere(relay: Awaited<ReturnType<typeof relayHere>>, o
   });
   const tab = async () => (await restorePairing(options))!;
   const answer = async (i: number, result: unknown) => phone.ws!.send(JSON.stringify(await phone.sealer!.seal({ t: 'res', id: phone.ids[i]!, result })));
-  return { ...mem, phone, A, tab, answer };
+  /** The answer to the nth payment, whatever else was asked. */
+  const pays = (n: number, result: unknown) => answer(phone.requests.flatMap((r, i) => (r === 'createAction' ? [i] : []))[n]!, result);
+  return { ...mem, phone, A, tab, answer, pays };
 }

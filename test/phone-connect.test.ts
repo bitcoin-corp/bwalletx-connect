@@ -539,7 +539,8 @@ describe('what the wallet can say, it says with Connect', () => {
 
 describe('“Open bWalletX” while a request waits', () => {
   const connected = async (openPrompt?: false | ((w: WaitingRequest) => () => void)) => {
-    const s = samePhone({ phone: { slowActions: true } });
+    const slow: string[] = [];
+    const s = Object.assign(samePhone({ phone: { slowActions: true, slow } }), { slow });
     await s.paired;
     return { s, w: (await restorePairing({ storage: s.storage, socket: s.relay.socket, callTimeoutMs: 5000, openPrompt }))! };
   };
@@ -561,6 +562,23 @@ describe('“Open bWalletX” while a request waits', () => {
     expect(link()).toBeTruthy(); // the second one still waits
     await done(s);
     await until(() => !link());
+  });
+
+  it('a payment asks for the account first: one prompt for both, and it goes when another account is open', async () => {
+    const seen: string[] = [];
+    let gone = 0;
+    const { s, w } = await connected((r) => (seen.push(r.action), () => void gone++));
+    await w.getPublicKey({ identityKey: true });
+    s.slow.push('getPublicKey');
+    const paid = w.createAction({ description: 'x' }).catch((e: { code?: string }) => e.code);
+    await until(() => seen.length);
+    await wait(PROMPT_AFTER_MS + 50);
+    expect([seen, gone]).toEqual([['createAction'], 0]);
+    await s.phone.ws!.send(JSON.stringify(await s.phone.sealer!.seal({ t: 'res', id: s.phone.ids.at(-1)!, result: { publicKey: `02${'b'.repeat(64)}` } })));
+    expect(await paid).toBe('ANOTHER_WALLET');
+    await until(() => gone === 1);
+    expect(seen).toEqual(['createAction']);
+    expect(s.phone.spends).toEqual([]);
   });
 
   it('a quick answer shows nothing', async () => {

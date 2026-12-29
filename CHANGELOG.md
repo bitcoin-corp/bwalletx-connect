@@ -29,10 +29,19 @@
   Somebody who signed in before this version taps once more.
 - A verify route that answers `{ ok: false }` has said no: the sign-in fails, as with a 401.
 - A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
+- **Only the connected account pays.** Right before each payment the wallet is asked for its identity key, and the payment
+  stops with code `ANOTHER_WALLET` when that isn't the account the page is connected as. It also stops when the wallet
+  doesn't answer that question. This covers `pay`, `tip`, `buyToken`, and `createAction` and `signAction` on a paired wallet
+  and on the provider's wallet. For a wallet object of your own there are `confirmAccount(wallet)` and
+  `connectedAs(wallet, identityKey)`.
+- **`maybeSent` is true only when a payment may have left.** One that stopped before it was sent says `maybeSent: false`, and
+  so does a paired wallet's own `createAction` or `signAction` that ended without an answer.
 
 **When you upgrade a site that draws its own button**
 
-- Treat code `ANOTHER_WALLET` as disconnected: drop the wallet object and show signed out.
+- Treat code `ANOTHER_WALLET` as disconnected: drop the wallet object and show signed out. After a payment you can also ask
+  the person to change back to their account in the wallet and try again.
+- If you call `createAction` yourself on a wallet that isn't paired, call `confirmAccount(wallet)` right before it.
 - On Disconnect call `wallet.forget()` alone, not `clearPairing()` as well: `forget()` removes only this tab's own pairing.
 - Set `configureConnect({ openPrompt: false })` if you draw your own "Open bWalletX" bar.
 

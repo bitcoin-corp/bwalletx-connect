@@ -6,6 +6,8 @@
 import { P2PKH, PublicKey, Transaction, Utils } from '@bsv/sdk';
 import type { Brc100Wallet } from './wallet-like.js';
 import { isNamedError } from './named-error.js';
+import { ANOTHER_WALLET } from './codes.js';
+import { confirmAccount, connectedAccount } from './same-account.js';
 
 /** BRC-29 payment protocol id. */
 export const BRC29_PROTOCOL: [2, string] = [2, '3241645161d8'];
@@ -57,7 +59,7 @@ export interface PayResult {
   remittance?: Brc29Remittance;
 }
 
-export type PaymentErrorCode = 'BAD_REQUEST' | 'RESOLVE_FAILED' | 'RATE_FAILED' | 'WALLET_REJECTED' | 'WALLET_ERROR' | 'NOT_SUPPORTED' | 'INSUFFICIENT_FUNDS';
+export type PaymentErrorCode = 'BAD_REQUEST' | 'RESOLVE_FAILED' | 'RATE_FAILED' | 'WALLET_REJECTED' | 'WALLET_ERROR' | 'NOT_SUPPORTED' | 'INSUFFICIENT_FUNDS' | 'ANOTHER_WALLET';
 
 /** (0.7.0) The plain message for a wallet with no coins for the network fee (PaymentError code INSUFFICIENT_FUNDS). */
 export const NO_COINS_TEXT = "Your wallet doesn't have enough to cover this payment and its small network fee. Add a little and try again.";
@@ -189,6 +191,7 @@ export async function resolvePaymailP2P(paymail: string, sats: number, f: typeof
 
 async function runAction(wallet: Brc100Wallet, description: string, outputs: PayOutput[], labels?: string[]) {
   try {
+    await confirmAccount(wallet); // right before, so nothing comes between
     return await wallet.createAction({
       description: describe(description),
       outputs: outputs.map((o) => ({ lockingScript: o.script, satoshis: o.satoshis, outputDescription: describe(o.description ?? 'payment') })),
@@ -199,9 +202,12 @@ async function runAction(wallet: Brc100Wallet, description: string, outputs: Pay
     // No coins for the fee: one plain line, and nothing was sent (maybeSent false).
     if (isInsufficientFunds(e)) throw new PaymentError('INSUFFICIENT_FUNDS', NO_COINS_TEXT, false, e);
     const msg = (e as Error)?.message ?? String(e);
-    const rejected = /denied|reject|cancel|abort|user/i.test(msg) || (e as { code?: unknown })?.code === 4001;
+    if ((e as { code?: unknown })?.code === ANOTHER_WALLET) throw new PaymentError('ANOTHER_WALLET', msg, false, e);
+    // Who failed may know whether it left (a paired wallet, the question about the account). Otherwise it may have.
+    const left = (e as { maybeSent?: unknown })?.maybeSent;
+    const rejected = left !== true && (/denied|reject|cancel|abort|user/i.test(msg) || (e as { code?: unknown })?.code === 4001);
     // Not retried: a lost reply could mean the wallet already broadcast it.
-    throw new PaymentError(rejected ? 'WALLET_REJECTED' : 'WALLET_ERROR', rejected ? 'The payment was declined in the wallet.' : `The wallet could not make the payment: ${msg}`, !rejected, e);
+    throw new PaymentError(rejected ? 'WALLET_REJECTED' : 'WALLET_ERROR', rejected ? 'The payment was declined in the wallet.' : `The wallet could not make the payment: ${msg}`, !rejected && left !== false, e);
   }
 }
 
@@ -223,7 +229,8 @@ export async function pay(source: PaySource, req: PayRequest, o: PayOptions = {}
     let me: string;
     try {
       ({ publicKey: pk } = await source.getPublicKey({ protocolID: BRC29_PROTOCOL, keyID: `${derivationPrefix} ${derivationSuffix}`, counterparty: to.toLowerCase() }));
-      ({ publicKey: me } = await source.getPublicKey({ identityKey: true }));
+      // Who the page is connected as: the payment only goes out from that account.
+      me = connectedAccount(source) ?? (await source.getPublicKey({ identityKey: true })).publicKey;
     } catch (e) {
       throw new PaymentError('WALLET_ERROR', `The wallet could not derive the payment key: ${(e as Error).message}`, false, e);
     }

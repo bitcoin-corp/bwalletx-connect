@@ -3,6 +3,7 @@
  * other wallet that announces itself (Yours, Metanet, ...), the in-app browser, optional localhost
  * desktop wallets, phone pairing, and app-supplied adapters (e.g. the transitional HandCash one).
  */
+import { connectedAs } from './same-account.js';
 import { WalletClient, type WalletInterface } from '@bsv/sdk';
 import { BWALLETX_RDNS, RDNS_EXTENSION, RDNS_MOBILE, isFramed, probeXdm } from './discover.js';
 import { pairBwalletX, restorePairing, type PairingOptions } from './pair.js';
@@ -71,6 +72,7 @@ async function brc100Connected(wallet: WalletInterface, o: Pick<WalletOption, 'i
   if (c.identity === false) return { wallet, payer: wallet, identityKey: null, optionId: o.id, kind: o.kind };
   await waitIfLocked(wallet);
   const { publicKey } = await wallet.getPublicKey({ identityKey: true });
+  connectedAs(wallet, publicKey);
   return { wallet, payer: wallet, identityKey: publicKey, optionId: o.id, kind: o.kind };
 }
 

@@ -3,6 +3,7 @@ export type { FoundWallet, FoundBy } from './discover.js';
 export type { Brc100Wallet } from './wallet-like.js';
 export { ANOTHER_WALLET, clearPairing, onPageWake, isAllowedReturn, hasReturnFragment } from './pair.js';
 export type { PairingOptions, PairConnectionOptions, PairStorage, PairedWallet, SocketLike, SocketFactory, FoldedSignIn, ResumeOptions, ResumedPairing, ResumeConnectOptions, ResumedConnect } from './pair.js';
+export { connectedAs, confirmAccount } from './same-account.js';
 export type { OpenPrompt, WaitingRequest } from './open-prompt.js';
 export { TOP_PAGE_NEEDED } from './device.js';
 export { waitIfLocked, challengeWantsIdentityKey, foldableLogin, LOGIN_PROTOCOL } from './signin.js';

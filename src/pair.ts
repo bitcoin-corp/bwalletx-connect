@@ -3,6 +3,8 @@ import { framedOnTouch, isTouchDevice, topPageError } from './device.js';
 import { promptWhile, type OpenPrompt, type SameDevice } from './open-prompt.js';
 import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
+import { ANOTHER_WALLET } from './codes.js';
+import { askAccount, asksItself, forgetAccounts, isSpend, notedAccount } from './same-account.js';
 import { Tabs, type Answer, type Handed } from './tabs.js';
 import {
   DEFAULT_RELAY,
@@ -226,13 +228,20 @@ const within = (ms: number, p: Promise<unknown>) => {
   return Promise.race([p, new Promise<void>((r) => (t = setTimeout(r, ms)))]).finally(() => clearTimeout(t));
 };
 const removed = () => new Error('This pairing was removed. Pair again.');
+export { ANOTHER_WALLET };
 /** Another wallet was connected in another tab: this tab doesn't go over to it by itself. */
-export const ANOTHER_WALLET = 'ANOTHER_WALLET';
 const anotherWallet = () =>
   Object.assign(new Error('Another wallet was connected to this site in another tab, so this tab can’t use the one it had. Connect again here.'), { code: ANOTHER_WALLET });
 const isAnother = (e: unknown) => (e as { code?: unknown } | null)?.code === ANOTHER_WALLET;
 const maybeSent = (why: string) =>
-  Object.assign(new Error(`${why} It may still have done this: check bWalletX before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT' });
+  Object.assign(new Error(`${why} It may still have done this: check bWalletX before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT', maybeSent: true });
+/** It never left: said in so many words of a call that acts, since the caller has to know. */
+const notSent = (action: string, e: Error): Error =>
+  safeToResend(action) ? e : Object.assign(new Error(e.message), { code: (e as { code?: unknown }).code, maybeSent: false });
+/** How long an account that was confirmed counts for a payment that couldn't go yet. After that it is asked again. */
+const CONFIRMED_MS = 10_000;
+/** A payment that waited longer than that, and hasn't been sent. Never seen outside `Link.spend`. */
+class Unconfirmed extends Error {}
 
 /** Storage that no other tab can see. */
 const alone = new WeakSet<PairStorage>();
@@ -559,6 +568,10 @@ type Waiting = {
   handed?: boolean;
   /** When it ends here without an answer. */
   by: number;
+  /** A payment: until when, and on which connection keys, the account that was confirmed for it counts. */
+  confirmed?: { until: number; sealer: Sealer };
+  /** The question which account is open. ⚠ Its answer never changes who this pairing is known to be with. */
+  check?: boolean;
 };
 /** Nobody has sent it, and nobody is about to. */
 const untouched = (w: Waiting) => !w.sent && !w.handed;
@@ -737,6 +750,7 @@ class Link {
     w.handed = false;
     // 'unknown': it may have gone. A read is simply asked again.
     if (how === 'sent' || (how === 'unknown' && !safeToResend(w.action, w.params))) w.sent = true;
+    this.dropLate(id, w);
     return how !== 'no';
   }
 
@@ -804,7 +818,7 @@ class Link {
     if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
     else {
       const asked = w.params as { identityKey?: unknown } | null;
-      if (w.action === 'getPublicKey' && asked?.identityKey === true) this.knownAs((msg.result as { publicKey?: unknown } | null)?.publicKey);
+      if (!w.check && w.action === 'getPublicKey' && asked?.identityKey === true) this.knownAs((msg.result as { publicKey?: unknown } | null)?.publicKey);
       w.resolve(msg.result);
     }
     return true;
@@ -814,7 +828,14 @@ class Link {
   private fail(id: string, w: Waiting, e: Error) {
     clearTimeout(w.timer);
     this.waiting.delete(id);
-    w.reject(mayHaveActed(w) ? maybeSent(e.message) : e);
+    w.reject(mayHaveActed(w) ? maybeSent(e.message) : e instanceof Unconfirmed ? e : notSent(w.action, e));
+  }
+  /** A payment that hasn't gone, and whose account was confirmed too long ago, or on another pairing: not like this. */
+  private dropLate(id: string, w: Waiting): boolean {
+    const c = w.confirmed;
+    if (!c || !untouched(w) || this.waiting.get(id) !== w || (Date.now() < c.until && c.sealer === this.sealer)) return false;
+    this.fail(id, w, new Unconfirmed());
+    return true;
   }
   private failAll(e: Error) {
     for (const [id, w] of [...this.waiting]) this.fail(id, w, e);
@@ -832,6 +853,11 @@ class Link {
     if (this.handle && onePage.uses.wallet === this.handle) onePage.uses = { channel: this.p.c, wallet: this.handle, id: this.p.id, at: this.p.pairedAt };
   }
   private handle: PairedWallet | null = null;
+  /** Another account was open when it was last asked: what came with Connect isn't what the wallet would say now. */
+  private moved = false;
+  private fromConnect = () => this.signedIn?.identityKey ?? this.extras.identityKey;
+  /** Who this page is connected as. */
+  private expects = () => (this.handle && notedAccount(this.handle)) ?? this.p.id ?? this.fromConnect();
 
   private async ensure() {
     if (this.forgotten || this.leaving) throw removed();
@@ -1170,7 +1196,7 @@ class Link {
     if (!(await this.room(over))) return;
     const sealer = this.sealer;
     return sealer.send({ t: 'req', id, action: w.action, params: w.params }, (frame) => {
-      if (over()) return;
+      if (over() || this.dropLate(id, w)) return;
       if (this.sealer !== sealer) throw new Error('Another pairing now'); // sealed for the old one: it goes again
       const ws = this.ws;
       if (!ws || ws.readyState !== OPEN) throw new Error('Not connected to the bWalletX pairing service');
@@ -1183,27 +1209,59 @@ class Link {
     try {
       JSON.stringify(params);
     } catch {
-      throw Object.assign(new Error('These parameters can’t be sent to bWalletX: they can’t be turned into text.'), { code: 'BAD_PARAMS' });
+      const e = Object.assign(new Error('These parameters can’t be sent to bWalletX: they can’t be turned into text.'), { code: 'BAD_PARAMS' });
+      throw notSent(action, e);
     }
+    const result = isSpend(action) ? this.spend(action, params) : this.start(action, params);
+    // One for the whole call, also when the account is asked for first.
+    if (this.p.sd) promptWhile(result, this.p.sd, action, this.extras.openPrompt);
+    return result;
+  }
+
+  /**
+   * A payment goes out only right after the wallet said that the account this page is connected as is open. When it couldn't
+   * go at once, that is asked again first. ⚠ Asked of the wallet itself, never answered from what this page remembers.
+   */
+  private async spend(action: string, params: unknown): Promise<unknown> {
+    for (;;) {
+      const expected = this.expects();
+      if (!expected) return this.start(action, params); // the page never learned who it is with: nothing to compare
+      try {
+        await askAccount(() => this.start('getPublicKey', { identityKey: true }, { check: true }) as Promise<{ publicKey: string }>, expected, this.timeoutMs + 1000);
+        this.moved = false;
+      } catch (e) {
+        if (isAnother(e)) this.moved = true;
+        throw e;
+      }
+      try {
+        return await this.start(action, params, { confirmed: { until: Date.now() + CONFIRMED_MS, sealer: this.sealer } });
+      } catch (e) {
+        if (!(e instanceof Unconfirmed)) throw e;
+      }
+    }
+  }
+
+  private async start(action: string, params: unknown, how: Pick<Waiting, 'confirmed' | 'check'> = {}): Promise<unknown> {
     const id = `${action}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         const w = this.waiting.get(id);
         if (!w || !this.waiting.delete(id)) return;
-        if (!mayHaveActed(w)) reject(Object.assign(new Error('No answer from bWalletX. Open it, unlocked, and approve.'), { code: 'NO_ANSWER' }));
+        if (!mayHaveActed(w)) reject(notSent(action, Object.assign(new Error('No answer from bWalletX. Open it, unlocked, and approve.'), { code: 'NO_ANSWER' })));
         else reject(maybeSent('No answer from bWalletX.'));
       }, this.timeoutMs);
-      this.waiting.set(id, { resolve, reject, timer, action, params, sent: false, by: Date.now() + this.timeoutMs });
+      this.waiting.set(id, { resolve, reject, timer, action, params, sent: false, by: Date.now() + this.timeoutMs, ...how });
     });
+    const late = how.confirmed && setTimeout(() => this.waiting.has(id) && this.dropLate(id, this.waiting.get(id)!), CONFIRMED_MS + 1);
     this.tries = 0;
     this.listen();
-    const heard = () => this.listen();
+    const heard = () => (clearTimeout(late), this.listen());
     result.then(heard, heard); // and it can end while this is still waiting to send; the caller hears it from the return below
-    if (this.p.sd) promptWhile(result, this.p.sd, action, this.extras.openPrompt);
     try {
       if (this.forgotten || this.leaving) throw removed();
       await this.takeNewer();
-      const w = this.waiting.get(id)!;
+      const w = this.waiting.get(id);
+      if (!w || this.dropLate(id, w)) return result;
       // Another tab of this site is connected: it sends this one too, and this tab doesn't take the connection from it.
       if (!this.isOpen() && this.tabs.usable && (await this.tabs.another()) && (await this.throughOther(id, w))) {
         this.later(OTHER_TAB_MS);
@@ -1222,7 +1280,7 @@ class Link {
           this.waiting.delete(id);
           this.listen();
         }
-        throw w && mayHaveActed(w) ? maybeSent(removed().message) : removed();
+        throw w && mayHaveActed(w) ? maybeSent(removed().message) : notSent(action, removed());
       }
       if (isAnother(e)) {
         const w = this.waiting.get(id);
@@ -1233,11 +1291,7 @@ class Link {
       // (0.9.2) REPAIR_NEEDED: this call fails now (it was failed already if it was the one that found out).
       if (this.ended && e === this.ended.err) {
         const w = this.waiting.get(id);
-        if (w) {
-          clearTimeout(w.timer);
-          this.waiting.delete(id);
-          w.reject(this.ended.err);
-        }
+        if (w) this.fail(id, w, this.ended.err);
         return result;
       }
       if (awake()) this.later();
@@ -1293,13 +1347,13 @@ class Link {
 
   wallet(signedIn?: FoldedSignIn): PairedWallet {
     this.signedIn = signedIn;
-    const identityKey = () => this.signedIn?.identityKey ?? this.extras.identityKey;
+    const identityKey = this.fromConnect;
     let sigGiven = false;
     const local = (method: string, params: unknown): Promise<unknown> | null => {
       const p = (params ?? {}) as Record<string, unknown>;
-      // Given with Connect, and it doesn't change for as long as this pairing lasts: the wallet needn't be opened for it.
+      // Given with Connect: the wallet needn't be opened for it, unless another account was found open since.
       const known = identityKey();
-      if (method === 'getPublicKey' && known && p.identityKey === true && !p.protocolID && !p.counterparty)
+      if (method === 'getPublicKey' && known && !this.moved && p.identityKey === true && !p.protocolID && !p.counterparty)
         return Promise.resolve({ publicKey: known });
       if (!signedIn) return null;
       const proto = p.protocolID as unknown[] | undefined;
@@ -1329,6 +1383,7 @@ class Link {
     });
     linkOf.set(wallet, this);
     this.handle = wallet;
+    asksItself(wallet, this.expects);
     if (this.key === DEFAULT_KEY && this.storage === defaultStorage()) onePage.uses = { channel: this.p.c, wallet, id: this.p.id, at: this.p.pairedAt };
     return wallet;
   }
@@ -1906,6 +1961,7 @@ export async function resumeConnect(opts: ResumeConnectOptions = {}): Promise<Re
 export async function endResume(): Promise<boolean> {
   const { back, verified } = onePage;
   onePage.outs++;
+  forgetAccounts();
   Object.assign(onePage, { hash: '', back: null, verified: null });
   void back?.then((r) => (r && r !== 'unfinished' ? r.wallet.forget() : undefined)).catch(() => {});
   if (!verified) return false;

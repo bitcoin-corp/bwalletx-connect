@@ -36,6 +36,8 @@ export interface FakePhoneOptions {
   slowActions?: boolean;
   /** These actions are recorded but never answered (their sheet is still up). */
   slow?: string[];
+  /** The wallet answers these with this error. */
+  refuse?: Record<string, { code: string; message: string }>;
   /** bWalletX 5.2.61+ (wallet claim v2): every ready names the session claim's digest (`wcv: 2, nc`). */
   v2?: boolean;
   /** A plaintext hello that says `wcv: 2` (a site must not trust it: only the sealed ready's `nc` counts). */
@@ -53,7 +55,7 @@ export interface FakePhoneOptions {
 export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey, opts: FakePhoneOptions = {}) {
   const l = parsePairUrl(link);
   const P = PrivateKey.fromRandom();
-  const pw = new ProtoWallet(root) as unknown as Record<string, (a: unknown) => Promise<unknown>>;
+  let pw = new ProtoWallet(root) as unknown as Record<string, (a: unknown) => Promise<unknown>>;
   const answers = new Map<string, PairMessage>();
   const state: {
     code?: string;
@@ -69,10 +71,12 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
     /** Where the wallet would send the user back (ret + fragment), once Connected with a ret/rid link. */
     returnTo?: string;
     connect: () => Promise<void>;
+    /** The person changes to this account in the wallet. */
+    open: (root: PrivateKey) => void;
     hello: string;
     /** This pairing's session claim (wallet claim v2), as the phone computes it from its key and the QR's. */
     sessionClaim: string;
-  } = { requests: [], ids: [], spends: [], hello: '', connect: async () => {}, sessionClaim: sessionWalletClaim(P, l.k, l.c) };
+  } = { requests: [], ids: [], spends: [], hello: '', connect: async () => {}, open: (to) => void (pw = new ProtoWallet(to) as unknown as typeof pw), sessionClaim: sessionWalletClaim(P, l.k, l.c) };
   state.hello = JSON.stringify({
     t: 'hello',
     k: P.toPublicKey().toString(),
@@ -156,6 +160,7 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       if (m.action === 'createAction') state.spends.push((m.params as { description?: unknown }).description);
       if (opts.slowActions && m.action === 'createAction') return;
       if (opts.slow?.includes(m.action)) return;
+      if (opts.refuse?.[m.action]) return ws.send(JSON.stringify(await state.sealer.seal({ t: 'res', id: m.id, error: opts.refuse[m.action] } as PairMessage)));
       // ProtoWallet has no createAction: answer a spend with a stand-in txid.
       const result = m.action === 'createAction' ? { txid: '00'.repeat(32) } : await pw[m.action].call(pw, m.params);
       const res: PairMessage = { t: 'res', id: m.id, result };

@@ -198,9 +198,9 @@ describe('a newer pairing, made in another window', () => {
     const second = await again();
     void pay(first.A, 'two').catch(() => {});
     await until(() => first.phone.spends.length === 2);
-    await first.answer(1, { txid: 'one' });
+    await first.pays(0, { txid: 'one' });
     await expect(waiting).resolves.toEqual({ txid: 'one' });
-    await first.answer(2, {});
+    await first.pays(1, {});
     await wait(50);
     await pay(first.A, 'three');
     expect(second.phone.spends).toEqual(['three']);
@@ -235,7 +235,7 @@ describe('a newer pairing, made in another window', () => {
     await expect(pay(first.A, 'two')).rejects.toMatchObject({ code: 'ANOTHER_WALLET' });
     relay.site[0]!.ws.terminate(); // it connects again for the answer
     await wait(1_500);
-    await first.answer(1, { txid: 'one' });
+    await first.pays(0, { txid: 'one' });
     await expect(waiting).resolves.toEqual({ txid: 'one' });
     expect([first.phone.spends, second.phone.spends]).toEqual([['one'], []]);
   });
@@ -297,10 +297,14 @@ describe('a spend is never sent twice, and never said to have failed when it may
   };
 
   it('it goes out on the old pairing while the newer one is being taken up: it stays there', async () => {
-    const { first, again } = await twice({ slowActions: true });
+    const slow: string[] = [];
+    const { first, again } = await twice({ slowActions: true, slow });
+    slow.push('getPublicKey');
+    const paid = pay(first.A, 'once'); // which account is open is asked first
+    await until(() => first.phone.requests.length === 2);
     const second = await again();
     const go = slowKey();
-    const paid = pay(first.A, 'once');
+    await first.answer(1, { publicKey: (JSON.parse(first.m.get('bwalletx.connect.pairing.v1')!) as { id: string }).id });
     await wait(30);
     // The wallet says it is back, so what waits is sent.
     first.phone.ws!.send(JSON.stringify(await first.phone.sealer!.seal({ t: 'ready' })));
@@ -308,7 +312,7 @@ describe('a spend is never sent twice, and never said to have failed when it may
     go();
     await wait(100);
     expect(second.phone.spends).toEqual([]);
-    await first.answer(1, { txid: 'once' });
+    await first.pays(0, { txid: 'once' });
     await expect(paid).resolves.toEqual({ txid: 'once' });
     expect(first.phone.spends).toEqual(['once']);
     // And now that nothing waits, the newer one is taken up.
@@ -326,7 +330,7 @@ describe('a spend is never sent twice, and never said to have failed when it may
     const second = await again();
     void pay(first.A, 'its own').catch(() => {});
     await until(() => first.phone.spends.length === 2);
-    await first.answer(1, { txid: 'for B' });
+    await first.pays(0, { txid: 'for B' });
     await expect(paid).resolves.toEqual({ txid: 'for B' });
     expect(second.phone.spends).toEqual([]);
   });

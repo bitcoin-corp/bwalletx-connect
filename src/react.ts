@@ -22,6 +22,7 @@ import {
 import type { WalletInterface } from '@bsv/sdk';
 import { AfterReturn, readAgain } from './after-return.js';
 import { leavePairing, notePairing, onAnotherWallet, onPageWake } from './pair.js';
+import { connectedAs, guarded } from './same-account.js';
 import { declareWalletTheme } from './theme.js';
 import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
 import {
@@ -359,6 +360,13 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
    * one's wallet paying is the thing that must never happen. `pays`: what pays for exactly this account; null when nothing here does.
    */
   const become = useCallback((next: BwalletXState, pays: ConnectedWallet['payer'] = null) => {
+    // ⚠ And the wallet is told whose it has to be: the person can change account in it at any time.
+    if (next.wallet) {
+      connectedAs(next.wallet, next.identityKey);
+      const own = guarded(next.wallet);
+      if (pays === next.wallet) pays = own;
+      next = { ...next, wallet: own };
+    }
     payer.current = pays;
     stateRef.current = next;
     setState(next);
@@ -566,7 +574,7 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
           needsBwalletX: needsBwalletX(r.walletType),
           metanetOffered: metanetOffered(),
         }, cw.payer);
-        return { ...cw, identityKey: r.identityKey, handle: r.handle ?? undefined, paymail: r.paymail ?? undefined };
+        return { ...cw, wallet: stateRef.current.wallet, payer: payer.current, identityKey: r.identityKey, handle: r.handle ?? undefined, paymail: r.paymail ?? undefined };
       } catch (e) {
         // 0.9.0: bWalletX returned to a NEW tab, which finished the sign-in: pick up the session here.
         if ((e as { code?: string })?.code === 'RETURNED_IN_ANOTHER_TAB') {

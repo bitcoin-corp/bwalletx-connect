@@ -9,6 +9,7 @@ import { READ_AGAIN_MS } from '../src/after-return';
 import { pairBwalletX, restorePairing, _resetResume } from '../src/pair';
 import { createChallenge, memoryStore } from '../src/server';
 import { BwalletXProvider, useBwalletX, type BwalletXContextValue, type BwalletXProviderProps } from '../src/react';
+import { brc100Option } from '../src/wallets';
 import { FakeRelay } from './fake-relay';
 import { fakePhone } from './phone';
 
@@ -571,5 +572,37 @@ describe('<bwalletx-signin>', () => {
     const newer = await inAnotherTab();
     await el.signOut();
     expect(stored()).toEqual(newer);
+  });
+});
+
+describe('another account is opened in the wallet', () => {
+  const nothingSent = { code: 'ANOTHER_WALLET', maybeSent: false };
+  it('the wallet came back from the phone with its key: it is asked all the same, and nothing is paid', async () => {
+    const { phone, key } = await returned();
+    const { seen } = page();
+    await until(() => seen.now?.signedIn && seen.now.wallet);
+    expect(seen.now.identityKey).toBe(key);
+    const to = PrivateKey.fromRandom().toAddress();
+    await expect(seen.now.pay({ to, sats: 1 })).resolves.toBeTruthy();
+    phone.open(PrivateKey.fromRandom());
+    await expect(seen.now.pay({ to, sats: 1 })).rejects.toMatchObject(nothingSent);
+    await expect(seen.now.tip({ to, sats: 1 })).rejects.toMatchObject(nothingSent);
+    await expect(seen.now.wallet!.createAction({ description: 'x' })).rejects.toMatchObject(nothingSent);
+    expect(phone.spends).toHaveLength(1);
+  });
+
+  it('a wallet in this browser: the provider’s wallet and what connect() gives stop as well', async () => {
+    let publicKey = `02${'a'.repeat(64)}`;
+    const createAction = vi.fn(async () => ({ txid: '00'.repeat(32) }));
+    const wallet = { isAuthenticated: async () => ({ authenticated: true }), getPublicKey: async () => ({ publicKey }), createAction } as never;
+    const { seen } = page({ challengeUrl: undefined, verifyUrl: undefined, extraWallets: [brc100Option(wallet, { id: 'w', name: 'W' })] });
+    await until(() => seen.now);
+    const got = await seen.now.connect({ walletId: 'w' });
+    await until(() => seen.now.wallet);
+    await expect(seen.now.wallet!.createAction({ description: 'x' })).resolves.toBeTruthy();
+    publicKey = `02${'b'.repeat(64)}`;
+    for (const call of [() => seen.now.pay({ to: PrivateKey.fromRandom().toAddress(), sats: 1 }), () => seen.now.wallet!.createAction({ description: 'x' }), () => got!.wallet!.createAction({ description: 'x' })])
+      await expect(call()).rejects.toMatchObject(nothingSent);
+    expect(createAction).toHaveBeenCalledTimes(1);
   });
 });

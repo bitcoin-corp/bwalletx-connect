@@ -2,6 +2,7 @@ import { ProtoWallet, Utils, type WalletInterface, type WalletProtocol } from '@
 import { discoverBwalletX, DEFAULT_DISCOVER_MS } from './discover.js';
 import { accepted, pairBwalletX, provedIdentity, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
 import { loginMessageFor } from './protocol.js';
+import { connectedAs } from './same-account.js';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
 
 /** Security level 2, a protocol name used for nothing else. */
@@ -175,6 +176,12 @@ export function challengeWantsIdentityKey(e: unknown): boolean {
  *      into one approval. With `identityKey` (already connected) only createSignature is asked for.
  */
 export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInResult> {
+  const r = await signIn(opts);
+  connectedAs(r.wallet, r.identityKey);
+  return r;
+}
+
+async function signIn(opts: SignInOptions): Promise<SignInResult> {
   let early: Challenge | null = null;
   const fold = async () => {
     const origin = opts.pairing?.origin ?? (typeof location !== 'undefined' ? location.origin : '');
@@ -273,9 +280,10 @@ export async function signInAndVerify(opts: SignInAndVerifyOptions): Promise<{ r
     const verified = await atStage('verify', async () => accepted(await opts.verify(result)));
     // ⚠ Whose wallet a pairing is with is only taken from a signature that was checked here.
     if (await reallySigned(result)) provedIdentity(result.wallet, result.identityKey);
+    connectedAs(result.wallet, result.identityKey); // only now: a sign-in that is refused changes nothing
     return { result, verified };
   };
-  const r = await signInWithBwalletX({ ...opts, identityKey: opts.identityKey ?? opts.identityKeyHint });
+  const r = await signIn({ ...opts, identityKey: opts.identityKey ?? opts.identityKeyHint });
   // The key was only remembered, and it isn't the one that signed: another account is active in the wallet now.
   if (!hinted || (await reallySigned(r))) {
     try {
@@ -284,7 +292,7 @@ export async function signInAndVerify(opts: SignInAndVerifyOptions): Promise<{ r
       if (!hinted || (e as { status?: number })?.status !== 401) throw e;
     }
   }
-  return check(await signInWithBwalletX({ ...opts, wallet: r.wallet, identityKey: undefined, skipWaitForAuthentication: true }));
+  return check(await signIn({ ...opts, wallet: r.wallet, identityKey: undefined, skipWaitForAuthentication: true }));
 }
 
 /** Where a sign-in failed: the wallet's identity prompt, the site's challenge endpoint, or the wallet's signature. */

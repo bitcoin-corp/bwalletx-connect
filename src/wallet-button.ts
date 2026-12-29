@@ -24,6 +24,7 @@
  * from your server: shows the chip on load with no wallet call).
  * Events (bubble, composed): bwalletx-connected { identityKey }, bwalletx-disconnected.
  */
+import { connectedAs } from './same-account.js';
 import { discoverBwalletX } from './discover.js';
 import { clearPairing } from './pair.js';
 import { connectBwalletX } from './signin.js';
@@ -191,6 +192,7 @@ function createClass(): CustomElementConstructor {
       try {
         const { wallet, method } = await connectBwalletX({ pairing: modal });
         const { publicKey } = await wallet.getPublicKey({ identityKey: true });
+        connectedAs(wallet, publicKey);
         // The user tapped Connect bWalletX: remember the TYPE for this origin (never the key).
         rememberBwalletX(method === 'pairing' ? 'pairing' : method === 'in-app' ? 'in-app' : 'extension');
         this.#connected(publicKey);
