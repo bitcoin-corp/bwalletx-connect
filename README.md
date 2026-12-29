@@ -336,7 +336,8 @@ configureConnect({ openPrompt: ({ href, label }) => {  // your own
 
 A phone opens the app only from a link in the page itself. Connecting in a frame on a phone or tablet therefore stops
 before anything is shown, with code `TOP_PAGE_NEEDED`. Run connect in the top page and pass the result to the frame.
-Computers, and a QR code for another device (`pairingModal({ mode: 'qr' })`), work in a frame as before.
+Computers, and a QR code for another device (`pairingModal({ mode: 'qr' })`), work in a frame as before. `chooseWallet`
+offers only that QR code there, with a line that says how to use the wallet on the same phone.
 
 **Load connect before any third-party script** (analytics, session replay, history sync). The wallet's return lands as
 `#bwx=ok&…`; connect removes it from the address bar the moment its module loads, and on every `hashchange`, so a
@@ -488,6 +489,14 @@ The pairing is saved under `bwalletx.connect.pairing.v1` in `localStorage` by de
 Tabs with the same pairing share one connection. The tab that has it sends for the others and passes their answers back, so
 use the wallet from any tab, at the same time. A call that was sent and never answered fails with code `NO_ANSWER_MAYBE_SENT`: it may have
 happened: check before you ask for a payment again. It is never sent twice for you.
+
+When another wallet is connected in another tab, this tab doesn't change to it: its calls fail with code `ANOTHER_WALLET`,
+and the provider and `<bwalletx-signin>` go to signed out here. The site's session belongs to the newer sign-in by then. If
+you draw your own button, treat that code as signed out and ask the person to connect again. The same wallet, connected
+again elsewhere, simply goes on working.
+
+One limit: an answer that reaches a tab the phone has put to sleep, and then closes before it wakes, is lost. A payment
+approved in that moment is reported as `NO_ANSWER_MAYBE_SENT`, never as failed.
 
 ### Frame order
 

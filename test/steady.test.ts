@@ -1,7 +1,6 @@
-import { Worker } from 'node:worker_threads';
 import { PrivateKey } from '@bsv/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PER_MINUTE } from '../src/pair';
+import { PER_MINUTE, restorePairing } from '../src/pair';
 import { Tabs, type Answer, type TabSide } from '../src/tabs';
 import { memory, pairedHere, relayHere, until, wait } from './real-relay';
 
@@ -79,6 +78,37 @@ describe('two windows that both wait for an approval', () => {
     await answer(phone.spends.indexOf('a'), { txid: 'for a' });
     await expect(a).resolves.toEqual({ txid: 'for a' });
     await expect(b).resolves.toEqual({ txid: 'for b' });
+  }, 15_000);
+
+  it('the one that has the connection is just connecting again: what the other asks goes out once it has, over that one', async () => {
+    const mem = memory();
+    let slow = 0;
+    const socket = (url: string) => {
+      if (!slow) return relay.siteSocket(url);
+      // A connection that takes its time.
+      const s = { readyState: 0, onopen: null, onmessage: null, onclose: null, onerror: null, send: (d: string) => real?.send(d), close: () => real?.close() } as unknown as ReturnType<typeof relay.siteSocket>;
+      let real: ReturnType<typeof relay.siteSocket> | undefined;
+      setTimeout(() => {
+        real = relay.siteSocket(url);
+        real.onopen = (e) => (Object.assign(s, { readyState: 1 }), s.onopen?.(e));
+        real.onmessage = (e) => s.onmessage?.(e);
+        real.onclose = (e) => (Object.assign(s, { readyState: 3 }), s.onclose?.(e));
+      }, slow);
+      return s;
+    };
+    const { phone, A, tab } = await pairedHere(relay, {}, { socket }, mem);
+    mine(A);
+    const B = mine(await tab());
+    slow = 1_500;
+    relay.site[0]!.ws.terminate();
+    await wait(20);
+    const from = Date.now();
+    void A.getPublicKey({ identityKey: true });
+    await wait(400);
+    await expect(pay(B, 'b')).resolves.toBeTruthy();
+    expect(Date.now() - from).toBeLessThan(4_000);
+    expect(phone.spends).toEqual(['b']);
+    expect(relay.site.length).toBe(2);
   }, 15_000);
 
   it('without a way to hear each other, they wait longer each time instead of taking turns every second', async () => {
@@ -208,6 +238,18 @@ describe('a newer pairing, made in another window', () => {
     await first.answer(1, { txid: 'one' });
     await expect(waiting).resolves.toEqual({ txid: 'one' });
     expect([first.phone.spends, second.phone.spends]).toEqual([['one'], []]);
+  });
+
+  it('…also what waits for a connection there: it never goes to the other wallet', async () => {
+    const { mem, again } = await twice({}, false);
+    const offline = mine((await restorePairing({ storage: mem.storage, callTimeoutMs: 20_000, socket: () => { throw new Error('offline'); } }))!);
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const waits = pay(offline, 'x');
+    waits.catch(() => {});
+    await wait(50);
+    const second = await again();
+    await expect(waits).rejects.toMatchObject({ code: 'ANOTHER_WALLET' });
+    expect(second.phone.spends).toEqual([]);
   });
 
   it('a pairing that was removed isn’t put back by a window that still had it', async () => {
@@ -381,17 +423,17 @@ describe('Tabs', () => {
   });
 
   it('this window was busy, and the other’s word waits to be heard: that counts, so it isn’t sent twice', async () => {
-    // The other window is a thread of its own: it answers while this one can't listen.
-    const other = new Worker(`const b = new BroadcastChannel('bwalletx-tabs:x2'); b.onmessage = ({ data: m }) => { if (m.t === 'hand') { b.postMessage({ t: 'took', n: m.n }); b.postMessage({ t: 'handed', n: m.n, how: 'sent' }); } }; require('node:worker_threads').parentPort.postMessage('up');`, { eval: true });
-    await new Promise((r) => other.once('message', r));
+    // The other one took it in time. This one hears of it just after its own time was up.
+    vi.stubGlobal('BroadcastChannel', class {
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      postMessage(m: { t: string; n: string }) {
+        if (m.t === 'hand') setTimeout(() => ['took', 'handed'].forEach((t) => this.onmessage?.({ data: { t, n: m.n, how: 'sent' } })), 630);
+      }
+      close() {}
+    });
     const B = new Tabs('x2', side());
     B.listen(true);
-    await wait(50);
-    const how = B.hand({ id: 'a', action: 'createAction', params: {}, by: Date.now() + 5_000 });
-    for (const end = Date.now() + 900; Date.now() < end; );
-    expect(await how).toBe('sent');
-    B.listen(false);
-    await other.terminate();
+    expect(await B.hand({ id: 'a', action: 'createAction', params: {}, by: Date.now() + 5_000 })).toBe('sent');
   });
 
   it('beside a window with version 0.9.8: each gets its own answers, and nothing else is said where that one listens', async () => {

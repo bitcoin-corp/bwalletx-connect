@@ -352,6 +352,7 @@ describe('what the wallet can say, it says with Connect', () => {
       window.dispatchEvent(new Event('pageshow'));
       const w = await s.paired;
       expect(w.identityKey).toBe(claims ? undefined : s.root.toPublicKey().toString());
+      expect(JSON.parse(s.storage.getItem('bwalletx.connect.pairing.v1') as string).id).toBe(w.identityKey);
     }
   });
 
@@ -366,6 +367,7 @@ describe('what the wallet can say, it says with Connect', () => {
       const r = await resumeConnect({ ...back(s), goBack: false });
       expect(r?.identityKey).toBe(s.root.toPublicKey().toString());
       expect(r?.page).toBe(PAGE);
+      expect(JSON.parse(s.storage.getItem('bwalletx.connect.pairing.v1') as string).id).toBe(r!.identityKey); // kept, so other tabs know whose it is
       await expect(r!.wallet.createAction({ description: 'x' })).resolves.toBeTruthy();
       _resetResume();
       expect(await resumeConnect({ ...back(s), goBack: false })).toBeNull(); // the same return again: nothing
@@ -454,6 +456,15 @@ describe('what the wallet can say, it says with Connect', () => {
     });
     expect(r.verified.ok).toBe(root.toPublicKey().toString());
     expect(challenge).toHaveBeenCalledTimes(2);
+    // With the key known from before, only the signature is asked for: the server's yes says whose wallet it is.
+    const { storage } = memory();
+    let phone!: ReturnType<typeof fakePhone>;
+    await signInAndVerify({
+      challenge, discoverMs: 10, identityKeyHint: root.toPublicKey().toString(), verify: async (x) => ({ ok: await verifySignIn({ origin: ORIGIN, store, ...x }) }),
+      pairing: { origin: ORIGIN, storage, socket: relay.socket, onCode: () => {}, onLink: (l) => (phone = fakePhone(l, relay.socket, root, { v2: true })) },
+    });
+    expect(phone.requests).toEqual(['createSignature']);
+    expect(JSON.parse(storage.getItem('bwalletx.connect.pairing.v1') as string).id).toBe(root.toPublicKey().toString());
   });
   it('a server that wants the key first: the old order', async () => {
     const relay = new FakeRelay(ORIGIN);

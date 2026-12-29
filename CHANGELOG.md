@@ -13,11 +13,15 @@
 - **"Open bWalletX" is shown while a request waits for a wallet on the same phone**, and goes away with the answer. Turn it
   off or draw your own with `openPrompt`.
 - **The link and QR are shown once the channel is open**, so a wallet that is quick to follow them can always join.
-  `onStart` says that a pairing has begun.
+  On a bad network `onLink` can come up to about 30 seconds after you start. `onStart` is called at once: use it to show
+  something meanwhile (`pairingModal` does).
 - Connecting inside a frame on a phone stops at once with `TOP_PAGE_NEEDED`, because phones open the app only from the
-  page itself.
-- When a newer pairing is made in another tab, the older tab takes it up. Signing out ends the pairing of the page
-  it is done on, also one that is still being finished, and never a newer one of another tab.
+  page itself. `chooseWallet` offers the QR code for another device there.
+- **A tab never changes to another wallet by itself.** When a wallet is connected in another tab, a tab that was connected
+  before goes on only if it is known to be the same wallet: then it uses the newer pairing, and Disconnect there ends it.
+  Otherwise its calls fail with code `ANOTHER_WALLET`, the provider and `<bwalletx-signin>` go to signed out in that tab,
+  and its Disconnect ends only its own pairing.
+- Disconnect ends the pairing of the page it is done on, also one that is still being finished.
 - A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
 
 ## 0.9.8 (29 Dec 2026)
