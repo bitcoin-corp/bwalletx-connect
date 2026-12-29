@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.8 (29 Dec 2026)
 
 - **Calls made together reach the wallet in the order they were made.** Each message is numbered, encrypted and sent
   before the next one starts. One that fails, or takes too long, doesn't hold up the others.
@@ -10,9 +10,6 @@
   "This pairing was removed".
 - A call whose parameters can't be turned into text fails at once (`BAD_PARAMS`).
 - A page whose storage is full keeps its pairing for as long as it is open.
-
-## 0.9.8 (11 Dec 2026)
-
 - **Links on the Connect sheet work again.** In 0.9.5 to 0.9.7, "Browser extension" (install), "Get bWalletX" and any
   other link on the sheet did nothing when clicked. The backdrop's close-on-outside-click handler returned `false`
   for every click inside the card, and a handler property that returns false cancels the click. Both sheets now
