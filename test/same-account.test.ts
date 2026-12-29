@@ -2,8 +2,8 @@
 import { P2PKH, PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buyToken, pay, tip, PaymentError, type PayRequest } from '../src/pay';
-import { ACCOUNT_ANSWER_MS, ASK_TIMES, CONFIRMED_MS, confirmAccount, connectedAs, guarded } from '../src/same-account';
-import { clearPairing, endResume } from '../src/pair';
+import { ACCOUNT_ANSWER_MS, askAccount, ASK_TIMES, CONFIRMED_MS, confirmAccount, confirmed, connectedAs, guarded } from '../src/same-account';
+import { clearPairing, endResume, provedIdentity } from '../src/pair';
 import { connectBwalletX, signInAndVerify, signInWithBwalletX } from '../src/signin';
 import { brc100Option } from '../src/wallets';
 import { memory, pairedHere, relayHere, until, wait } from './real-relay';
@@ -133,6 +133,36 @@ describe('a wallet in this browser', () => {
     await expect(pay(own, { to, sats: 5 })).resolves.toBeTruthy();
   });
 
+  it('the page changes who is connected while the wallet is asked: stopped', async () => {
+    for (const to_ of [keyOf(second), null]) {
+      const w = await connected();
+      w.identity.mockImplementationOnce(async () => (connectedAs(w.wallet, to_), { publicKey: keyOf(first) }));
+      expect(await errorOf(pay(w.wallet, { to, sats: 5 }))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+      expect(w.createAction).not.toHaveBeenCalled();
+    }
+  });
+
+  it('…at once when the answer comes: it isn’t taken as confirmed', async () => {
+    const answer = async () => ({ publicKey: keyOf(first) });
+    await expect(askAccount(answer, keyOf(first), () => keyOf(first))).resolves.toBeTypeOf('number');
+    expect(await errorOf(askAccount(answer, keyOf(first), () => keyOf(second)))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+  });
+
+  it('…and at the last moment, after the answer', async () => {
+    const w = await connected();
+    const go = await confirmed(w.wallet);
+    expect(go).not.toThrow();
+    connectedAs(w.wallet, keyOf(second));
+    expect(go).toThrow(expect.objectContaining({ code: 'ANOTHER_WALLET', maybeSent: false }));
+  });
+
+  it('signed in or disconnected while a connect asks who it is: the connect doesn’t undo that', async () => {
+    const w = await connected();
+    w.identity.mockImplementationOnce(async () => (connectedAs(w.wallet, null), { publicKey: keyOf(first) }));
+    await brc100Option(w.wallet, { id: 'x', name: 'x' }).connect();
+    expect(await errorOf(pay(w.wallet, { to, sats: 5 }))).toMatchObject({ code: 'ANOTHER_WALLET' });
+  });
+
   it('a slow answer: asked again before it pays, and not for ever', async () => {
     const w = await connected();
     vi.useFakeTimers();
@@ -232,6 +262,63 @@ describe('a paired wallet', () => {
     for (let i = 0; i < 2; i++) expect(await errorOf(wallet.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET' });
     await wallet.getPublicKey({ identityKey: true });
     await expect(wallet.createAction(x())).resolves.toBeTruthy();
+  });
+
+  it('the page changes who is connected while the payment gets ready to go: stopped', async () => {
+    const { A, phone } = await paired();
+    const real = crypto.subtle.encrypt.bind(crypto.subtle);
+    let sealed = 0;
+    vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...a) => {
+      const site = new TextDecoder().decode((a[0] as AesGcmParams).additionalData as Uint8Array).startsWith('site');
+      if (site && ++sealed === 2) connectedAs(A, keyOf(second));
+      return real(...a);
+    });
+    expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    expect(phone.requests).toEqual(['getPublicKey']);
+  });
+
+  describe('connecting again may take another account', () => {
+    const again = async (o: Parameters<typeof paired>[0] = {}) => {
+      const p = await paired(o);
+      p.phone.open(second);
+      p.A.close();
+      const { wallet } = await connectBwalletX({ pairing: { storage: p.storage, socket: relay.siteSocket, callTimeoutMs: 300, onLink: () => {}, onCode: () => {} } });
+      wallets.push(wallet as never);
+      const stops = async () => expect(await errorOf(wallet.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+      return { ...p, wallet, ask: () => wallet.getPublicKey({ identityKey: true }), stops };
+    };
+    it('…but not after its question failed', async () => {
+      const refuse: Record<string, { code: string; message: string }> = {};
+      const { ask, stops } = await again({ refuse });
+      refuse.getPublicKey = { code: 'WERR', message: 'no' };
+      await expect(ask()).rejects.toThrow('no');
+      delete refuse.getPublicKey;
+      await ask();
+      await stops();
+    });
+    it('…nor after it wasn’t answered in time', async () => {
+      const slow: string[] = [];
+      const { ask, stops } = await again({ slow });
+      slow.push('getPublicKey');
+      await expect(ask()).rejects.toMatchObject({ code: 'NO_ANSWER' });
+      slow.length = 0;
+      await ask();
+      await stops();
+    });
+    it('…nor when somebody was known in another way first', async () => {
+      const { wallet, ask, stops } = await again();
+      provedIdentity(wallet, keyOf(first));
+      await ask();
+      await stops();
+    });
+    it('…nor much later', async () => {
+      const { ask, stops } = await again();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + CONFIRMED_MS + 1000);
+      await ask();
+      clock.mockRestore();
+      await stops();
+    });
   });
 
   it('a slow answer: asked again before it pays', async () => {

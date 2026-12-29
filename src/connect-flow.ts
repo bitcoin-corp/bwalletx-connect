@@ -52,6 +52,8 @@ export interface ConnectFlowOptions {
   post: (url: string, body: unknown) => Promise<Record<string, unknown>>;
   /** Called once per attempt with { walletType, substrate, outcome, ms }. No keys, addresses or identity data. */
   onAttempt?: AttemptHook;
+  /** The wallet this connect opened, before the sign-in: whoever gives the connect up lets go of it. */
+  onOpened?: (cw: ConnectedWallet) => void;
 }
 
 export interface ConnectFlowResult {
@@ -137,6 +139,7 @@ async function finish(o: ConnectFlowOptions, choice: WalletOption, reason: Choic
   const { cw, challenge: folded } = await openForSignIn(choice, signIn, () => o.post(o.challengeUrl!, {}) as unknown as Promise<Challenge>, {
     challengeNeedsIdentityKey: o.challengeNeedsIdentityKey,
   });
+  o.onOpened?.(cw);
   let handle = cw.handle ?? null;
   let paymail = cw.paymail ?? null;
   let identityKey = cw.identityKey;

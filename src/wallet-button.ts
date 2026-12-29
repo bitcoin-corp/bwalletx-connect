@@ -26,7 +26,7 @@
  */
 import { connectedAs } from './same-account.js';
 import { discoverBwalletX } from './discover.js';
-import { clearPairing } from './pair.js';
+import { leavePairing, notePairing } from './pair.js';
 import { connectBwalletX } from './signin.js';
 import { pairingModal } from './modal.js';
 import { markSvg, SIGNIN_CSS } from './element.js';
@@ -112,6 +112,7 @@ function createClass(): CustomElementConstructor {
     #root: ShadowRoot;
     #state: ButtonState = 'checking';
     #key: string | null = null;
+    #wallet: object | null = null;
     #paymail: string | null = null;
     #duplicate = false;
 
@@ -177,6 +178,7 @@ function createClass(): CustomElementConstructor {
 
     #connected(key: string) {
       this.#key = key; this.#set('connected');
+      void notePairing(); // what a Disconnect here ends
       this.#emit('bwalletx-connected', { identityKey: key });
       const lookup = this.getAttribute('lookup-url');
       if (lookup === 'off') return;
@@ -193,6 +195,7 @@ function createClass(): CustomElementConstructor {
         const { wallet, method } = await connectBwalletX({ pairing: modal });
         const { publicKey } = await wallet.getPublicKey({ identityKey: true });
         connectedAs(wallet, publicKey);
+        this.#wallet = wallet;
         // The user tapped Connect bWalletX: remember the TYPE for this origin (never the key).
         rememberBwalletX(method === 'pairing' ? 'pairing' : method === 'in-app' ? 'in-app' : 'extension');
         this.#connected(publicKey);
@@ -205,7 +208,9 @@ function createClass(): CustomElementConstructor {
     }
 
     disconnect() {
-      try { clearPairing(); } catch { /* none */ }
+      connectedAs(this.#wallet, null); // at once: it doesn't pay from here on
+      this.#wallet = null;
+      leavePairing();
       try { window.postMessage({ type: 'bwallet:disconnect' }, location.origin); } catch { /* no window */ }
       this.#key = null; this.#paymail = null; dropLegacyConnectedKey();
       if (rememberedWalletChoice()?.type === BWALLETX_TYPE) forgetWalletChoice();

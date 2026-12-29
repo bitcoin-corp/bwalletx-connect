@@ -4,7 +4,7 @@ import { promptWhile, type OpenPrompt, type SameDevice } from './open-prompt.js'
 import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
 import { ANOTHER_WALLET } from './codes.js';
-import { ASK_TIMES, askAccount, asksItself, CONFIRMED_MS, connectedAs, isSpend, notedAccount, tooSlow, type Asked } from './same-account.js';
+import { ASK_TIMES, askAccount, asksItself, CONFIRMED_MS, connectedAs, isSpend, notedAccount, stillAs, tooSlow, type Asked } from './same-account.js';
 import { Tabs, type Answer, type Handed } from './tabs.js';
 import {
   DEFAULT_RELAY,
@@ -566,11 +566,18 @@ type Waiting = {
   handed?: boolean;
   /** When it ends here without an answer. */
   by: number;
-  /** A payment: until when, and on which connection keys, the account that was confirmed for it counts. */
-  confirmed?: { until: number; sealer: Sealer };
+  /** A payment: the account that was confirmed for it, until when that counts, and on which connection keys. */
+  confirmed?: { as: string; until: number; sealer: Sealer };
   /** The question which account is open, and when it first went. ⚠ Its answer never changes who this page is connected as. */
   check?: Asked & { gone?: boolean };
+  /** Asked by somebody who is connecting again (`connectingAgain`). */
+  grant?: Grant;
 };
+/** One connect may take another account than the one that was known: whom the page was connected as when it began. */
+interface Grant {
+  noted: string | null | undefined;
+  until: number;
+}
 /** Nobody has sent it, and nobody is about to. */
 const untouched = (w: Waiting) => !w.sent && !w.handed;
 /** It may have happened, and it isn't something that can be asked again: never said to have failed, and never sent twice. */
@@ -743,6 +750,7 @@ class Link {
   /** Another tab sends it. True when this tab needn't: it was sent, or that tab will take it in a moment. */
   private async throughOther(id: string, w: Waiting): Promise<boolean> {
     if (!untouched(w)) return true;
+    if (this.dropLate(id, w)) return true;
     w.handed = true;
     this.goes(w);
     const how = await this.tabs.hand({ id, action: w.action, params: w.params, by: w.by });
@@ -819,10 +827,8 @@ class Link {
       const asked = w.params as { identityKey?: unknown } | null;
       // ⚠ Only while nobody is known. After that only a sign-in that was checked, or connecting again, changes who it is:
       // the site may ask for the key at any time, and would pay from whichever account is open then.
-      if (!w.check && w.action === 'getPublicKey' && asked?.identityKey === true && (this.again || !this.p.id)) {
-        this.again = false;
+      if (!w.check && w.action === 'getPublicKey' && asked?.identityKey === true && (!this.p.id || (w.grant && w.grant === this.grant && w.grant.noted === this.noted())))
         this.knownAs((msg.result as { publicKey?: unknown } | null)?.publicKey);
-      }
       w.resolve(msg.result);
     }
     return true;
@@ -841,7 +847,14 @@ class Link {
   /** A payment that hasn't gone, and whose account was confirmed too long ago, or on another pairing: not like this. */
   private dropLate(id: string, w: Waiting): boolean {
     const c = w.confirmed;
-    if (!c || !untouched(w) || this.waiting.get(id) !== w || (Date.now() < c.until && c.sealer === this.sealer)) return false;
+    if (!c || !untouched(w) || this.waiting.get(id) !== w) return false;
+    try {
+      stillAs(c.as, this.expects);
+    } catch (e) {
+      this.fail(id, w, e as Error);
+      return true;
+    }
+    if (Date.now() < c.until && c.sealer === this.sealer) return false;
     this.fail(id, w, new Unconfirmed());
     return true;
   }
@@ -851,7 +864,9 @@ class Link {
 
   /** Whose wallet this pairing is with. Kept with it, so that another tab knows as well. */
   knownAs(id: unknown) {
-    if (typeof id !== 'string' || !/^0[23][0-9a-f]{64}$/i.test(id) || this.p.id === id.toLowerCase()) return;
+    if (typeof id !== 'string' || !/^0[23][0-9a-f]{64}$/i.test(id)) return;
+    this.grant = null; // whoever was connecting: it is known now
+    if (this.p.id === id.toLowerCase()) return;
     this.p = { ...this.p, id: id.toLowerCase() };
     this.persist();
     this.usedHere();
@@ -866,11 +881,18 @@ class Link {
   private fromConnect = () => this.signedIn?.identityKey ?? this.extras.identityKey;
   /** Who this page is connected as. */
   private expects = (): string | null | undefined => {
-    const noted = this.handle ? notedAccount(this.handle) : undefined;
+    const noted = this.noted();
     return noted !== undefined ? noted : (this.p.id ?? this.fromConnect());
   };
-  /** The person is connecting again with this pairing: the next account the wallet names is who they connect as. */
-  again = false;
+  private noted = () => (this.handle ? notedAccount(this.handle) : undefined);
+  /**
+   * The person is connecting again with this pairing: the next question who it is, asked soon, takes whichever account is
+   * open. That one only: when it fails, or somebody is known in another way first, there is nothing left of this.
+   */
+  private grant: Grant | null = null;
+  connecting() {
+    this.grant = { noted: this.noted(), until: Date.now() + CONFIRMED_MS };
+  }
 
   private async ensure() {
     if (this.forgotten || this.leaving) throw removed();
@@ -1226,7 +1248,13 @@ class Link {
       const e = Object.assign(new Error('These parameters can’t be sent to bWalletX: they can’t be turned into text.'), { code: 'BAD_PARAMS' });
       throw notSent(action, e);
     }
-    const result = isSpend(action) ? this.spend(action, params) : this.start(action, params);
+    const g = this.grant;
+    const grant = g && action === 'getPublicKey' && (params as { identityKey?: unknown }).identityKey === true && g.until ? g : undefined;
+    if (grant) {
+      if (Date.now() > grant.until) this.grant = null;
+      grant.until = 0; // used: the next one doesn't get it
+    }
+    const result = isSpend(action) ? this.spend(action, params) : this.start(action, params, { grant });
     // One for the whole call, also when the account is asked for first.
     if (this.p.sd) promptWhile(result, this.p.sd, action, this.extras.openPrompt);
     return result;
@@ -1243,14 +1271,14 @@ class Link {
       if (this.forgotten || this.leaving || expected === undefined) return this.start(action, params);
       let at: number;
       try {
-        at = await askAccount((check) => this.start('getPublicKey', { identityKey: true }, { check }) as Promise<{ publicKey: string }>, expected, this.timeoutMs + 1000);
+        at = await askAccount((check) => this.start('getPublicKey', { identityKey: true }, { check }) as Promise<{ publicKey: string }>, expected, this.expects, this.timeoutMs + 1000);
         this.moved = false;
       } catch (e) {
         if (isAnother(e)) this.moved = true;
         throw e;
       }
       try {
-        return await this.start(action, params, { confirmed: { until: at + CONFIRMED_MS, sealer: this.sealer } });
+        return await this.start(action, params, { confirmed: { as: expected!, until: at + CONFIRMED_MS, sealer: this.sealer } });
       } catch (e) {
         if (!(e instanceof Unconfirmed)) throw e;
       }
@@ -1258,7 +1286,7 @@ class Link {
     throw tooSlow();
   }
 
-  private async start(action: string, params: unknown, how: Pick<Waiting, 'confirmed' | 'check'> = {}): Promise<unknown> {
+  private async start(action: string, params: unknown, how: Pick<Waiting, 'confirmed' | 'check' | 'grant'> = {}): Promise<unknown> {
     const id = `${action}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -2015,8 +2043,7 @@ export function provedIdentity(wallet: unknown, identityKey: string): void {
 
 /** The person connects again, with a pairing from before: whichever account the wallet names now is theirs. */
 export function connectingAgain(wallet: object): void {
-  const link = linkOf.get(wallet);
-  if (link) link.again = true;
+  linkOf.get(wallet)?.connecting();
 }
 
 const tellOthers = () => {

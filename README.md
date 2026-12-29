@@ -149,7 +149,7 @@ wallet and the wallet `BwalletXProvider` gives you do this, also for your own `c
 - Signing in and connecting say which account it is. If you show an account from somewhere else, such as your own session,
   say so with `connectedAs(wallet, identityKey)`. Without a known account there is nothing to compare.
 - Asking the wallet for its key yourself doesn't change which account pays, once one is known. Signing in, connecting again
-  (`connectBwalletX`, or an option's `connect()`) and `connectedAs` do.
+  (an option's `connect()`, or `connectBwalletX` when you ask for the key right after it) and `connectedAs` do.
 - After Disconnect that wallet doesn't pay for the page until somebody connects with it again. For your own Disconnect call
   `connectedAs(wallet, null)`. Other wallets on the page aren't affected.
 - An answer counts for 10 seconds from when the question was sent. A slower one is asked for again, 3 times in all.

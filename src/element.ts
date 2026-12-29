@@ -80,6 +80,7 @@ import { keepBundled } from './runtime.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
 import { AfterReturn, readAgain } from './after-return.js';
+import { connectedAs } from './same-account.js';
 import { hasReturnFragment, leavePairing, notePairing, onAnotherWallet, onPageWake, resumeConnect } from './pair.js';
 import {
   metanetOffered, metanetOption, rememberKnownIdentityKey, silentAttemptUsed, METANET_LABEL, METANET_NOTE, METANET_REMEMBERED_NOTE,
@@ -302,6 +303,8 @@ function createClass(): CustomElementConstructor {
     #pendingLabel = PENDING_LABEL;
     /** The wallet type signed in with here (0.6.0), for the Switch note. */
     #signedType: string | null = null;
+    /** The wallet that signed in here. */
+    #wallet: object | null = null;
     #menu: { host: HTMLElement; close: (focusChip?: boolean) => void } | null = null;
     /** (0.7.0) A Metanet sign-in (tapped or silent) is in flight. */
     #viaMetanet = false;
@@ -371,6 +374,7 @@ function createClass(): CustomElementConstructor {
       const { identityKey, nonce, signature } = r.signIn;
       const response = verifyUrl ? ((r.verified ?? null) as { handle?: string; paymail?: string } | null) : null;
       if (verifyUrl) rememberIdentity(identityKey);
+      this.#wallet = r.wallet;
       if (this.#stateful && !this.#controlled) this.#signedIn({ identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null });
       this.#emit('bwalletx-signed-in', { identityKey, method: 'pairing', nonce, signature, response });
       return true;
@@ -698,6 +702,8 @@ function createClass(): CustomElementConstructor {
       this.#menu?.close(false);
       if (!this.#emit('bwalletx-disconnect', { element: this, account: this.account }, true)) return;
       if (this.#controlled) return;
+      connectedAs(this.#wallet, null); // at once: it doesn't pay from here on
+      this.#wallet = null;
       const url = this.#attr('logout-url');
       const out = async () => (url ? await fetch(url, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined) : undefined);
       // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
@@ -836,6 +842,7 @@ function createClass(): CustomElementConstructor {
         return;
       }
       this.#signedType = r.walletType;
+      this.#wallet = r.connected.wallet;
       this.#signedIn({ identityKey: r.identityKey!, handle: r.handle, paymail: r.paymail }, true);
       this.#emit('bwalletx-signed-in', { identityKey: r.identityKey, method: 'wallet', nonce: null, signature: null, response: { handle: r.handle, paymail: r.paymail }, silent: true, ms: Date.now() - started });
     }
@@ -1017,6 +1024,7 @@ function createClass(): CustomElementConstructor {
         const response = verifyUrl ? (verified as { handle?: string; paymail?: string }) : null;
         // Known only when the site's verify route accepted the signature (verify-url); without it nothing was proved.
         this.#picked(option, reason, verifyUrl ? r.identityKey : null);
+        this.#wallet = wallet;
         if (own) this.#signedIn({ identityKey: r.identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null }, method !== 'pairing');
         this.#attempt(option, 'signed-in', started);
         this.#emit('bwalletx-signed-in', { identityKey: r.identityKey, method, nonce: r.nonce, signature: r.signature, response });

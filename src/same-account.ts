@@ -65,15 +65,23 @@ export const tooSlow = () => stopped('Your wallet took too long to confirm which
 export interface Asked {
   at: number;
 }
+/** Who the page is connected as, read again: it can change while the wallet is asked. */
+export type Expects = () => string | null | undefined;
+/** Stop when the page is connected as somebody else by now, or as nobody. */
+export function stillAs(expected: string, expects: Expects): void {
+  if (expects() !== expected) throw stopped('The account connected here changed while your wallet was asked, so nothing was sent. Try again.', ANOTHER_WALLET);
+}
+
 /**
  * Ask who is open, and stop unless it is `expected`. Resolves with when the question went that was answered in time: what it
  * said counts from then, not from the answer. Whatever it throws says `maybeSent: false`: no payment was asked for yet.
  */
-export async function askAccount(ask: (asked: Asked) => Promise<{ publicKey: string }>, expected: string | null, ms = ACCOUNT_ANSWER_MS): Promise<number> {
+export async function askAccount(ask: (asked: Asked) => Promise<{ publicKey: string }>, expected: string | null, expects: Expects, ms = ACCOUNT_ANSWER_MS): Promise<number> {
   if (expected === null) throw stopped('This page isn’t connected with this wallet any more, so nothing was sent. Connect again.', ANOTHER_WALLET);
   for (let n = 0; n < ASK_TIMES; n++) {
     const asked = { at: Date.now() };
     await askOnce(() => ask(asked), expected, ms);
+    stillAs(expected, expects);
     if (Date.now() - asked.at < CONFIRMED_MS) return asked.at;
   }
   throw tooSlow();
@@ -104,9 +112,15 @@ async function askOnce(ask: () => Promise<{ publicKey: string }>, expected: stri
  * wallet and the provider's wallet do it by themselves; for those, and when nobody was ever connected with it, it does nothing.
  */
 export async function confirmAccount(wallet: Pick<Brc100Wallet, 'getPublicKey'>): Promise<void> {
-  if (page.selves.has(wallet)) return;
-  const expected = notedAccount(wallet);
-  if (expected !== undefined) await askAccount(() => wallet.getPublicKey({ identityKey: true }), expected);
+  (await confirmed(wallet))();
+}
+/** The same. What it resolves with is called right before the payment, with nothing in between: it looks once more. */
+export async function confirmed(wallet: Pick<Brc100Wallet, 'getPublicKey'>): Promise<() => void> {
+  const expects = () => notedAccount(wallet);
+  const expected = expects();
+  if (page.selves.has(wallet) || expected === undefined) return () => {};
+  await askAccount(() => wallet.getPublicKey({ identityKey: true }), expected, expects);
+  return () => stillAs(expected!, expects);
 }
 
 /** The same wallet, which confirms the account before it spends. One for each wallet, so it can be compared. */
@@ -121,7 +135,7 @@ export function guarded(wallet: WalletInterface): WalletInterface {
         if (typeof v !== 'function') return v;
         if (typeof name !== 'string' || !isSpend(name)) return v.bind(wallet);
         return async (...args: unknown[]) => {
-          await confirmAccount(wallet);
+          (await confirmed(wallet))();
           return v.apply(wallet, args);
         };
       },

@@ -7,7 +7,7 @@ import { P2PKH, PublicKey, Transaction, Utils } from '@bsv/sdk';
 import type { Brc100Wallet } from './wallet-like.js';
 import { isNamedError } from './named-error.js';
 import { ANOTHER_WALLET } from './codes.js';
-import { confirmAccount, connectedAccount } from './same-account.js';
+import { confirmed, connectedAccount } from './same-account.js';
 
 /** BRC-29 payment protocol id. */
 export const BRC29_PROTOCOL: [2, string] = [2, '3241645161d8'];
@@ -191,7 +191,7 @@ export async function resolvePaymailP2P(paymail: string, sats: number, f: typeof
 
 async function runAction(wallet: Brc100Wallet, description: string, outputs: PayOutput[], labels?: string[]) {
   try {
-    await confirmAccount(wallet); // right before, so nothing comes between
+    (await confirmed(wallet))(); // right before, so nothing comes between
     return await wallet.createAction({
       description: describe(description),
       outputs: outputs.map((o) => ({ lockingScript: o.script, satoshis: o.satoshis, outputDescription: describe(o.description ?? 'payment') })),

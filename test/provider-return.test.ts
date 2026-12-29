@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"happyDOM":{"url":"https://example.com/"},"url":"https://example.com/"}
 import { createRequire } from 'node:module';
-import { PrivateKey } from '@bsv/sdk';
+import { PrivateKey, ProtoWallet } from '@bsv/sdk';
 import { StrictMode, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineBwalletxSignin } from '../src/element';
@@ -9,7 +9,10 @@ import { READ_AGAIN_MS } from '../src/after-return';
 import { pairBwalletX, restorePairing, _resetResume } from '../src/pair';
 import { createChallenge, memoryStore } from '../src/server';
 import { BwalletXProvider, useBwalletX, type BwalletXContextValue, type BwalletXProviderProps } from '../src/react';
-import { brc100Option } from '../src/wallets';
+import { pay as paySats } from '../src/pay';
+import { notedAccount } from '../src/same-account';
+import { _resetBwalletxButtons, defineBwalletxButton } from '../src/wallet-button';
+import { brc100Option, pairingOption } from '../src/wallets';
 import { FakeRelay } from './fake-relay';
 import { fakePhone } from './phone';
 
@@ -624,5 +627,156 @@ describe('another account is opened in the wallet', () => {
     await until(() => seen.now.status === 'idle');
     expect(seen.now.wallet).toBeNull();
     expect(createAction).not.toHaveBeenCalled();
+  });
+});
+
+describe('Disconnect while Connect is still going', () => {
+  const root = PrivateKey.fromRandom();
+  /** `at`: the step that waits until `go`. */
+  const connecting = async (at: 'wallet' | 'verify', more: Partial<BwalletXProviderProps> = {}) => {
+    let go = () => {};
+    const held = new Promise<void>((r) => (go = r));
+    let reached = false;
+    const pw = new ProtoWallet(root);
+    const wait_ = async () => { if (at === 'wallet') { reached = true; await held; } };
+    const wallet = {
+      isAuthenticated: async () => ({ authenticated: true }),
+      getPublicKey: async (a: { identityKey: true }) => (await wait_(), pw.getPublicKey(a)),
+      createSignature: async (a: Parameters<ProtoWallet['createSignature']>[0]) => (await wait_(), pw.createSignature(a)),
+      createAction: vi.fn(async () => ({ txid: '00'.repeat(32) })),
+    };
+    if (at === 'verify') verifying = held;
+    const { seen } = page({ extraWallets: [brc100Option(wallet as never, { id: 'w', name: 'W' })], ...more });
+    await until(() => seen.now);
+    const result = seen.now.connect({ walletId: 'w' });
+    await until(() => reached || (at === 'verify' && posts.includes('/verify')));
+    return { seen, go, result, wallet };
+  };
+  const nobodyHere = async (seen: { now: BwalletXContextValue }) => {
+    await wait(50);
+    expect(seen.now).toMatchObject({ status: 'idle', identityKey: null, wallet: null, signedIn: false });
+    expect(localStorage.getItem('bwx:wallet')).toBeNull();
+  };
+
+  it('the wallet approves after it: nothing is posted, and nobody is signed in', async () => {
+    const { seen, go, result } = await connecting('wallet');
+    await seen.now.disconnect();
+    go();
+    expect(await result).toBeNull();
+    await nobodyHere(seen);
+    expect(posts).not.toContain('/verify');
+  });
+
+  it('…the same without a sign-in, and that wallet doesn’t pay', async () => {
+    const { seen, go, result, wallet } = await connecting('wallet', { verifyUrl: undefined, challengeUrl: undefined });
+    await seen.now.disconnect();
+    go();
+    expect(await result).toBeNull();
+    await nobodyHere(seen);
+    await expect(paySats(wallet as never, { to: root.toAddress(), sats: 1 })).rejects.toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+  });
+
+  it('the sign-in is with the site already: the session it makes is ended after it', async () => {
+    const { seen, go, result } = await connecting('verify');
+    const gone = seen.now.disconnect();
+    await until(() => posts.includes('/logout'));
+    go();
+    await gone;
+    expect(await result).toBeNull();
+    await nobodyHere(seen);
+    expect(posts.filter((p) => p === '/logout')).toHaveLength(2);
+  });
+
+  it('a phone is paired after it: that pairing doesn’t stay', async () => {
+    let link = '';
+    const phonePairing = pairingOption(() => ({ origin: ORIGIN, socket: relay.socket, onCode: () => {}, onLink: (l: string) => (link = l) }));
+    const { seen } = page({ pairing: false, extraWallets: [phonePairing] });
+    await until(() => seen.now);
+    const result = seen.now.connect({ walletId: 'bwalletx-pairing' });
+    await until(() => link);
+    await seen.now.disconnect();
+    const phone = fakePhone(link, relay.socket, root, { v2: true });
+    expect(await result).toBeNull();
+    await until(() => phone.closed);
+    expect(stored()).toBeNull();
+    await nobodyHere(seen);
+  });
+});
+
+describe('Disconnect on an element', () => {
+  const key = `02${'a'.repeat(64)}`;
+  const pays = (w: unknown) => paySats(w as never, { to: PrivateKey.fromRandom().toAddress(), sats: 1 });
+  const inPage = () => {
+    const pw = new ProtoWallet(PrivateKey.fromRandom());
+    const wallet = { isAuthenticated: async () => ({ authenticated: true }), waitForAuthentication: async () => ({ authenticated: true }), getPublicKey: (a: { identityKey: true }) => pw.getPublicKey(a), createSignature: (a: Parameters<ProtoWallet['createSignature']>[0]) => pw.createSignature(a), createAction: async () => ({ txid: '00'.repeat(32) }) };
+    const announce = () => window.dispatchEvent(Object.assign(new Event('brc100:announceWallet'), { detail: { info: { rdns: 'com.bwalletx.extension', name: 'bWalletX' }, wallet } }));
+    window.addEventListener('brc100:requestWallet', announce);
+    return { wallet, stop: () => window.removeEventListener('brc100:requestWallet', announce) };
+  };
+
+  it('<bwalletx-signin>: its wallet doesn’t pay from that moment on', async () => {
+    const { wallet, stop } = inPage();
+    try {
+      defineBwalletxSignin();
+      const el = document.createElement('bwalletx-signin') as HTMLElement & { signOut(): Promise<void>; state: string; button: HTMLElement };
+      for (const [k, v] of [['challenge-url', '/challenge'], ['verify-url', '/verify'], ['logout-url', '/logout'], ['lookup-url', 'off']]) el.setAttribute(k!, v!);
+      document.body.append(el);
+      el.button.click();
+      await until(() => el.state === 'signed-in');
+      await expect(pays(wallet)).resolves.toBeTruthy();
+      void el.signOut();
+      expect(notedAccount(wallet)).toBeNull(); // before anything is waited for
+      await expect(pays(wallet)).rejects.toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    } finally {
+      stop();
+    }
+  });
+
+  it('<bwalletx-button>: the same', async () => {
+    const { wallet, stop } = inPage();
+    try {
+      defineBwalletxButton();
+      const el = document.createElement('bwalletx-button') as HTMLElement & { connect(): Promise<void>; disconnect(): void; state: string };
+      el.setAttribute('lookup-url', 'off');
+      document.body.append(el);
+      await el.connect();
+      expect(el.state).toBe('connected');
+      await expect(pays(wallet)).resolves.toBeTruthy();
+      el.disconnect();
+      expect(notedAccount(wallet)).toBeNull();
+      await expect(pays(wallet)).rejects.toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    } finally {
+      stop();
+      _resetBwalletxButtons();
+    }
+  });
+
+  it('<bwalletx-button>: the pairing it shows ends, and the wallet is told; a newer one from another tab stays', async () => {
+    const button = async () => {
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ identityKey: key })));
+      defineBwalletxButton();
+      const el = document.createElement('bwalletx-button') as HTMLElement & { disconnect(): void; state: string };
+      el.setAttribute('lookup-url', 'off');
+      el.setAttribute('session-url', '/session');
+      document.body.append(el);
+      await until(() => el.state === 'connected');
+      await wait(20);
+      return el;
+    };
+    await inAnotherTab();
+    const phone = second;
+    (await button()).disconnect();
+    await until(() => phone.closed);
+    expect(stored()).toBeNull();
+    document.body.innerHTML = '';
+    _resetBwalletxButtons();
+    await inAnotherTab();
+    const el = await button();
+    await wait(5);
+    const newer = await inAnotherTab();
+    el.disconnect();
+    await wait(100);
+    expect(stored()!.c).toBe(newer!.c);
+    _resetBwalletxButtons();
   });
 });

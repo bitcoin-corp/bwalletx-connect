@@ -21,7 +21,9 @@
   before goes on only if it is known to be the same wallet: then it uses the newer pairing, and Disconnect there ends it.
   Otherwise its calls fail with code `ANOTHER_WALLET`, the provider and `<bwalletx-signin>` go to signed out in that tab,
   and its Disconnect ends only its own pairing.
-- Disconnect ends the pairing of the page it is done on, also one that is still being finished.
+- Disconnect ends the pairing of the page it is done on, also one that is still being finished. `<bwalletx-button>` now does
+  this too, and tells the wallet.
+- Disconnect wins over a Connect that is still going in the provider: that one signs nobody in, and a session it made is ended.
 - When a sign-in is finished in another tab, the first tab drops the account and the wallet it had. It reads the session until
   that shows the new sign-in, and shows signed out if it never does.
 - The provider keeps the account it shows and the wallet that pays together: a wallet stays connected only for the account it

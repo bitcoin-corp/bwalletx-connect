@@ -21,7 +21,7 @@ import {
 } from 'react';
 import type { WalletInterface } from '@bsv/sdk';
 import { AfterReturn, readAgain } from './after-return.js';
-import { leavePairing, notePairing, onAnotherWallet, onPageWake } from './pair.js';
+import { leavePairing, notePairing, onAnotherWallet, onPageWake, type PairedWallet } from './pair.js';
 import { connectedAs, guarded } from './same-account.js';
 import { declareWalletTheme } from './theme.js';
 import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
@@ -515,6 +515,11 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
     };
   }, [p.sessionUrl, fromSession]);
 
+  /** Goes up with each Disconnect: a connect that began before it lands nobody. */
+  const outs = useRef(0);
+  /** A sign-in on its way to the verify route: Disconnect ends the session it makes. */
+  const verifying = useRef<Promise<unknown> | null>(null);
+
   const listWallets = useCallback(async () => {
     const c = props.current;
     const list = await discoverWallets({
@@ -530,10 +535,33 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   const connect = useCallback(
     async (opts: { walletId?: string; chooser?: boolean; bwalletx?: boolean; metanet?: boolean } = {}) => {
       const c = props.current;
+      const from = outs.current;
+      const over = () => outs.current !== from;
+      let opened: ConnectedWallet | null = null;
+      const post = async (url: string, body: unknown) => {
+        if (over()) throw new Error('cancelled');
+        const sent = postJson(url, body);
+        if (url === c.verifyUrl) {
+          const mine = sent.catch(() => undefined).then(() => void (verifying.current === mine && (verifying.current = null)));
+          verifying.current = mine;
+        }
+        const j = await sent;
+        if (over()) throw new Error('cancelled');
+        return j;
+      };
+      /** Disconnected meanwhile: the wallet this opened is let go of, and nothing of it stays. */
+      const drop = async () => {
+        const w = opened?.wallet as (WalletInterface & Partial<PairedWallet>) | null | undefined;
+        if (!w || stateRef.current.wallet === guarded(w)) return; // or a later connect has it
+        connectedAs(w, null);
+        if (c.rememberChoice !== false && !stateRef.current.walletId) forgetWalletChoice();
+        if (opened!.kind === 'pairing') await w.forget?.();
+      };
       after.current.start();
       setState((s) => ({ ...s, status: 'connecting', error: null }));
       try {
         const list = opts.metanet ? [] : await listWallets();
+        if (over()) return null;
         const fast = c.fastPath !== false;
         const r = await runConnect({
           list,
@@ -550,8 +578,13 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
           challengeUrl: c.challengeUrl,
           verifyUrl: c.verifyUrl,
           challengeNeedsIdentityKey: c.challengeNeedsIdentityKey,
-          post: postJson,
+          post,
+          onOpened: (cw) => (opened = cw),
         });
+        if (over()) {
+          await drop();
+          return null;
+        }
         if (!r) {
           setState((s) => ({ ...s, status: s.identityKey && s.signedIn ? 'connected' : 'idle' }));
           return null;
@@ -576,6 +609,10 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
         }, cw.payer);
         return { ...cw, wallet: stateRef.current.wallet, payer: payer.current, identityKey: r.identityKey, handle: r.handle ?? undefined, paymail: r.paymail ?? undefined };
       } catch (e) {
+        if (over()) {
+          await drop();
+          return null;
+        }
         // 0.9.0: bWalletX returned to a NEW tab, which finished the sign-in: pick up the session here.
         if ((e as { code?: string })?.code === 'RETURNED_IN_ANOTHER_TAB') {
           // Whoever was here before isn't any more: that tab's account is the site's now.
@@ -598,7 +635,8 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   const disconnect = useCallback(async () => {
     const c = props.current;
     const out = async () => (c.logoutUrl ? await postJson(c.logoutUrl, {}).catch(() => {}) : undefined);
-    // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
+    outs.current++;
+    const posting = verifying.current;
     // A Disconnect means "don't connect me automatically": the remembered wallet goes too.
     if (c.rememberChoice !== false) forgetWalletChoice();
     // ⚠ First of all nobody is here and nothing pays: what follows takes a moment.
@@ -612,8 +650,9 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
     over();
     // Whatever is on screen, the pairing this page uses ends too.
     const { left, posted } = leavePairing();
+    // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
     void posted.then((yes) => (yes ? out() : undefined));
-    await Promise.all([out(), left]);
+    await Promise.all([out(), left, posting?.then(out)]);
     // The session may have been read meanwhile, from before it ended. A new connect stays.
     if (statusNow.current !== 'connecting' && !stateRef.current.walletId) over();
   }, [become, nobody]);
