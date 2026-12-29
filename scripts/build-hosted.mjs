@@ -82,7 +82,8 @@ function fromNpm(v) {
 }
 
 const published = flag('archive') ? [].concat(JSON.parse(execFileSync('npm', ['view', PKG, 'versions', '--json'], { encoding: 'utf8' }))) : [];
-for (const v of published) if (cmp(v, FIRST_HOSTED) >= 0) builds.set(v, fromNpm(v));
+// A pre-release on npm (0.9.12-beta.1) is never hosted, and mustn't stop the next deploy either: the list takes plain versions only.
+for (const v of published) if (isRelease(v) && cmp(v, FIRST_HOSTED) >= 0) builds.set(v, fromNpm(v));
 
 // Not on npm yet (a release run: the version is staged, not approved): this checkout's build. Once published, its
 // tarball wins, so a later promotion run never changes the bytes behind an immutable URL.

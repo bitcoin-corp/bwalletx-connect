@@ -1,0 +1,40 @@
+{
+  "versions": {
+    "0.9.6": {
+      "sha256": "557ff9e81873312535a020412b6fca569422ea1c5817a50db0d55d74e51a6a71",
+      "integrity": "sha384-JrKn6rkN1OZdks1REhAFsoneBi8zSLiwgQm3P+s6CSuhhu5HPenFkKMbSnUS8FPU"
+    },
+    "0.9.7": {
+      "sha256": "2e96346d005af5bfd057225560405d15a1dd6e260ea98117bf5c7f5bbaaadccd",
+      "integrity": "sha384-HwNM1NihQsz8hCCAFiI3Ur9J217NgoblkcoqjBCK9/hU9nUmISY+pLfxUIYAauBI"
+    },
+    "0.9.8": {
+      "sha256": "26bc27616827554f47423b1e4a2fc4308ad9e7ace07548b48fcdb7532617bfbb",
+      "integrity": "sha384-ta47FJ9RUNQnaG/oIOPEf1SR4SHzRTGhTVC/qU8xW/NCVTUnfelXhmFD5T34ydet"
+    },
+    "0.9.9": {
+      "sha256": "2042256a2dc700b1086f71421e8db81321b291b8683d774cc3133198f8bfc14c",
+      "integrity": "sha384-ewePgpa+S3O6Ibxex1ZXdQU+1E1zyNMHthF9lvNSVWBRW8ZbkQ4gWjTPjslFPbr5"
+    },
+    "0.9.10": {
+      "sha256": "5d66ae6c7c163548e6ce2ed27b622e70240e1574dcfbb1eef67c3c28f045caaa",
+      "integrity": "sha384-O4JI8xLsFYW1kuneRT6lp7ydKTPy5uNpzRsVjIgqdHCZnbQqkFgBH5JY4+oO9BkY"
+    }
+  },
+  "channels": {
+    "v0.9": {
+      "now": [
+        "0.9.9"
+      ],
+      "before": [
+        "0.9.6"
+      ]
+    },
+    "canary": {
+      "now": [
+        "0.9.10"
+      ],
+      "before": []
+    }
+  }
+}

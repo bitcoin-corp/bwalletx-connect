@@ -134,22 +134,135 @@ What could go wrong, and what stops it:
 
 ## Release flow
 
-1. Bump the version, update CHANGELOG, open a PR, merge it.
-2. Push tag `vX.Y.Z`. `publish.yml` then:
+1. Bump the version, update CHANGELOG, and add the release to the list: `pnpm build:hosted && node scripts/hosted-list.mjs add`. Commit
+   `cdn/releases.json` with it, open a PR, merge it. CI fails if the version isn't in the list, or if the build isn't the one that is.
+2. Push tag `vX.Y.Z`, from the main branch. (A pre-release such as `0.9.12-beta.1` can go to npm by hand, but is never hosted: the build leaves it out.)
+   `publish.yml` stops here if the build isn't in the list, on the tag and on the main branch. Then it:
    - stages the version on npm;
    - builds `hosted/` (`node scripts/build-hosted.mjs --archive --keep-live`) and uploads it as the `hosted` artifact;
    - deploys it, if `HOSTED_DEPLOY` is `on` and the environment's reviewers approve. The new version lands on `/X.Y.Z/` and `/canary/`. The channel stays where it was.
 3. Soak: point a staging site at canary (`configureConnect({ canary: true })`) for at least a day.
-4. Promote: Actions → "Publish to npm" → Run workflow on tag `vX.Y.Z` with `promote: X.Y.Z`. This step only builds and deploys the hosted output; it doesn't publish to npm.
+4. Say it first: `node scripts/hosted-list.mjs promote X.Y.Z`, committed to the main branch. Otherwise the promotion stops, and the watcher
+   would call it an alarm. Then promote: Actions → "Publish to npm" → Run workflow on the newest release tag, with `promote: X.Y.Z`.
+   Always the newest tag: canary gets that tag's version, so an older one would set canary back. This step only builds and deploys the hosted output; it doesn't publish to npm.
+   Once it is out, `node scripts/hosted-list.mjs settle` and commit that too.
 
 To check a build locally, run `pnpm build:hosted`. The output goes to `hosted/`, which is gitignored, with this
 version on its channel and on canary.
+
+## The watcher
+
+`scripts/check-hosted.mjs` fetches every version, every channel and `channels.json`, and compares them with **`cdn/releases.json`**: each
+version's hash, and which version each channel may serve now. It asks for each channel four times: as two browsers on two of our pages, with the `Origin` and
+`Referer` such a page sends, as a plain script tag, and as a script. The pages and browsers are picked anew each run. `connect.js.map` is **not** compared: a browser
+only fetches it with its developer tools open, and never runs it.
+
+| What it finds | What it says |
+|---|---|
+| A file that was never released, a channel on a version it wasn't given, a wrong content type, any redirect, a missing file, a wrong certificate, or a `channels.json` that names something else | **ALARM** (ends with 1) |
+| An answer of an odd type or size, or one that can't be read without an error | **ALARM** too |
+| No answer, or 403, 408, 425, 429 or 5xx, after three tries, or not done in 6 minutes | WARNING (ends with 3), and after an hour it is told like an alarm |
+| A release that is in the list and isn't out yet | a note |
+
+A hosted file is the npm package's `dist/bwalletx-connect.global.js` with one line changed: the address of its source map (`served` in
+`build-hosted.mjs`). So its hash isn't npm's, and anybody can work it out from the npm package. The build gives the same bytes on
+every machine, which is why a release can be in the list before its tag exists.
+
+**Whoever controls the host must never be able to stop the alarm.** What is found is printed at once, nothing the host answers is trusted to have the right
+type or size or to end, and a check that crashes or never ends counts as an alarm.
+
+### What it can't see
+
+**No watcher rules out a host that picks who to lie to.** Whoever controls the host sees every request, and can serve the bad file only to some visitors: one
+country, one site, one in a thousand, or anybody whose address isn't GitHub's or whose connection doesn't look like Node's. An OK means that this check, from this
+machine, got the right files. So:
+
+- The second machine matters. It should be on an ordinary connection (a home or an office), not in a data centre, and its address shouldn't be published.
+- If one person reports a wrong file and the watcher says OK, believe the person. Keep the file they got.
+- What really protects a site is a version pinned with `integrity`, and what protects the channel is who can deploy ("Settings to have").
+
+It runs in two places, so neither has to be trusted alone:
+
+- **GitHub:** `.github/workflows/hosted-watch.yml`, about every 15 minutes, once the repo variable `HOSTED_WATCH` is `on`. An alarm fails the run,
+  opens an issue, and sends a message if the secret `HOSTED_ALERT_URL` (an ntfy topic's address) is set. Put it, and `HOSTED_ALERT_TOKEN`, in an
+  environment called **`hosted-watch`** that takes only the `main` branch. As plain repo secrets, a workflow on any branch could read them. GitHub can start scheduled runs late,
+  and stops them after 60 days without activity in the repo.
+- **Any other machine with cron and Node 22:** `scripts/watch-hosted.sh` with `check-hosted.mjs` beside it. It sends the same message, repeats
+  it every hour, also when the host stops answering after an alarm, and says when the list itself changed, because whoever could deploy might try to change the list too. Keep
+  its copy of the two scripts there; don't fetch them each time.
+
+The ntfy topic: anybody who knows an open topic's name can read it, fill it with noise, or send a false all-clear. Reserve the name with an ntfy account, let nobody else read or
+write, and give each of the two places its own access token (`HOSTED_ALERT_TOKEN` on GitHub, `ALERT_TOKEN` on the other machine).
+
+By hand, from anywhere: `node scripts/check-hosted.mjs`.
+
+## If the alarm goes off
+
+**The kill switch: take `connect.bwalletx.com` away.** It is safe to press. Sites that use the npm package go on with their own copy, at most
+1.5 seconds later. A site that loads the script by itself, with no package, loses its Connect button until the address is back.
+
+1. **Look, for one minute.** Run `node scripts/check-hosted.mjs`. If it only says WARNING, nothing wrong was served: wait.
+   If a channel serves an older or newer version **that is in the list**, somebody promoted without committing it first: ask, and go to step 5.
+   An OK by hand doesn't take back an alarm: the check asks as other visitors each time ("What it can't see"). Look at the `seen:` lines of the alarm.
+2. **A file that was never released, or a redirect: switch it off now.** Don't look for the reason first.
+   - Vercel → project `bwalletx-connect-cdn` → Settings → Domains → `connect.bwalletx.com` → Remove.
+   - **There is no quick second way.** bwalletx.com's DNS is at Vercel too (`ns1.vercel-dns.com`, `ns2.vercel-dns.com`), so changing a record needs the same sign-in. There is
+     also no `connect` record to delete: any name under bwalletx.com leads to Vercel, and the domain on the project is what decides.
+   - Without Vercel, only the registrar is left: IONOS → bwalletx.com → name servers → another DNS provider. That is slow (hours, up to two days) and takes **all of
+     bwalletx.com** down, the web wallet, paymail and mail with it, until every record is made again there. Do it only if Vercel itself is lost, and ask Vercel's support at the same time.
+   - So keep a second way into Vercel ready ("Settings to have").
+3. **Check that it's off:** `curl -I https://connect.bwalletx.com/v0.9/connect.js` must not answer 200. Browsers may use a copy they
+   already have for up to 5 more minutes. One loaded from a version's own address (`/0.9.9/…`) can stay for up to a year, so tell the sites that pin a
+   version without `integrity`.
+4. **Shut the door.**
+   - GitHub → Settings → Variables: set `HOSTED_DEPLOY` to `off`.
+   - Vercel → Account Settings → Tokens: delete the deploy token. Look at the project's Deployments for one that no release run made, and
+     write down who made it. Keep the served file and the logs.
+   - Look at the repo's tags, workflow runs and recent commits, and at who is in the Vercel team.
+5. **Put back a good one.** With a new token in the `connect-cdn` environment and `HOSTED_DEPLOY` on again: Actions → "Publish to npm" → Run workflow
+   on the newest release tag, with `promote:` the version in `now` in `cdn/releases.json` (the first, if there are two). That is what sites had before somebody else changed it, so the
+   list stays as it is. It takes every file from npm's own packages again.
+6. **Put the address back** (Vercel → Domains → Add), run the check until it says OK, and write down what happened in an issue.
+
+If the wrong file came from a release of ours, not from a stranger, step 5 alone is enough, with a version from `before` in place of `now`. Commit it first (`node scripts/hosted-list.mjs promote X.Y.Z`,
+and `settle` once it is out; then take the bad version out of `before`), or the watcher calls it an alarm. Sites follow within 5 minutes.
+
+## Who and what can change what is served
+
+From what this repository shows:
+
+- **A release run** (`publish.yml`): a `v*` tag, or "Run workflow" on one, by anybody who may write to this repo, **and** an approval on the
+  `connect-cdn` environment. It is the only intended way.
+- **Repo admins:** they can change the environment, its reviewers, its secrets, the workflow and `HOSTED_DEPLOY`.
+- **Anybody in the Vercel team who may deploy to `bwalletx-connect-cdn`, and any Vercel token that covers it:** straight from a computer, with no
+  tag and no approval. This repo can't show who or how many they are. Vercel's team page and token page can.
+- **Anybody who can change bwalletx.com's DNS:** they can point `connect` somewhere else. The DNS is at Vercel, so that is the same team, and the IONOS account, which says whose name servers count.
+- **What the release run itself runs:** the pinned actions, the packages in the lockfile, and the `vercel` command line at a fixed version.
+- **npm:** each later run takes older versions from npm. npm doesn't let a published version change, and the run stops if its bytes aren't the ones in the list.
+
+### Settings to have
+
+Only an owner can change these, and the watcher is no replacement for them.
+
+- [ ] Vercel: only the people who must be able to deploy are in the team, and nobody else has access to this project.
+- [ ] Vercel: everybody in the team must have two-factor sign-in.
+- [ ] Vercel: a second way in, because the kill switch needs it: the owner's recovery codes on paper, and a second owner of the team with a sign-in of their own.
+- [ ] IONOS: the owner has the sign-in at hand, with two-factor sign-in on.
+- [ ] Vercel: the deploy token covers one team, has an end date, and is stored only in the `connect-cdn` environment; every other token that could deploy is deleted.
+- [ ] Vercel: the project isn't connected to a Git repository, so a push alone can never deploy it.
+- [ ] GitHub: the `connect-cdn` environment has a reviewer who isn't the person who started the run ("Prevent self-review").
+- [ ] GitHub: administrators can't skip that review.
+- [ ] GitHub: the environment takes only `v*` tags, and a tag rule says who may create, move or delete them.
+- [ ] GitHub: the main branch is protected, so the list of releases changes only through a reviewed pull request.
+- [ ] GitHub: the `hosted-watch` environment takes only the `main` branch, and holds `HOSTED_ALERT_URL` and `HOSTED_ALERT_TOKEN`. Make it before `HOSTED_WATCH` is `on`: GitHub makes a missing one by itself, with no limits.
+- [ ] ntfy: the topic is reserved, and only its tokens can read or write it.
+- [ ] GitHub: two-factor sign-in for everybody, and as few people as possible.
 
 ## One-time setup (owner)
 
 1. Vercel: create the project **`bwalletx-connect-cdn`** with framework preset Other, no build command and no
    install command. Add the domain **`connect.bwalletx.com`**.
-2. DNS for bwalletx.com: `CNAME connect → cname.vercel-dns.com.`
+2. DNS: nothing to add. bwalletx.com's name servers are Vercel's, so adding the domain in step 1 is all it takes.
 3. GitHub, bitcoin-corp/bwalletx-connect → Settings → Environments: create **`connect-cdn`** and add yourself as a
    required reviewer. Add these environment secrets:
    - **`VERCEL_TOKEN`**: a token scoped to the team;
