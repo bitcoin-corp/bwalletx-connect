@@ -738,12 +738,24 @@ class Link {
       // re-sent: bWalletX's record of answered ids is in memory, so after iOS kills it a re-sent createAction would
       // show a second payment sheet. It keeps waiting for its own answer, and times out as "maybe sent".
       if (w.sent && !safeToResend(w.action, w.params)) continue;
+      if (this.ws?.readyState !== OPEN) return;
+      await this.post(id, w, w.sent).catch(() => {}); // it keeps waiting, and the next one still goes
+    }
+  }
+
+  /**
+   * Send one request, in its turn. Everything is asked again when its turn has come: by then the call may have been
+   * answered or given up (it was told that nothing was sent), or `resend` may have sent it already.
+   */
+  private post(id: string, w: Waiting, again = false): Promise<void> {
+    return this.sealer.send({ t: 'req', id, action: w.action, params: w.params }, (frame) => {
+      if (this.waiting.get(id) !== w || (w.sent && !again)) return;
       const ws = this.ws;
-      if (!ws || ws.readyState !== OPEN) return;
-      ws.send(JSON.stringify(await this.sealer.seal({ t: 'req', id, action: w.action, params: w.params })));
+      if (!ws || ws.readyState !== OPEN) throw new Error('Not connected to the bWalletX pairing service');
+      ws.send(JSON.stringify(frame));
       w.sent = true;
       this.persist();
-    }
+    });
   }
 
   async call(action: string, params: unknown): Promise<unknown> {
@@ -762,14 +774,13 @@ class Link {
       }, this.timeoutMs);
       this.waiting.set(id, { resolve, reject, timer, action, params, sent: false });
     });
+    result.catch(() => {}); // it can end while this is still waiting to send; the caller hears it from the return below
     try {
       await this.ensure();
-      const frame = JSON.stringify(await this.sealer.seal({ t: 'req', id, action, params } satisfies PairMessage));
-      this.ws!.send(frame);
       const w = this.waiting.get(id);
-      if (w) w.sent = true;
-      this.persist();
+      if (w) await Promise.race([this.post(id, w), result]); // given up while it waited its turn: say so at once
     } catch (e) {
+      if (!this.waiting.has(id)) return result; // it has its answer already
       // Couldn't send now (the tab is going to sleep, or the relay is unreachable this second): the call waits, and
       // goes out when the socket is back and the wallet says ready. A removed pairing fails at once.
       if (this.forgotten) {
@@ -814,7 +825,8 @@ class Link {
     if (this.forgotten) return;
     try {
       if (this.ws && this.ws.readyState === OPEN) {
-        this.ws.send(JSON.stringify(await this.sealer.seal({ t: 'close', reason: 'site unpaired' })));
+        // After what is already on its way.
+        await this.sealer.send({ t: 'close', reason: 'site unpaired' }, (f) => this.ws?.send(JSON.stringify(f)));
       }
     } catch {
       /* best effort */
@@ -933,8 +945,7 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
       const s = ws;
       if (!s || !sealer || s.readyState !== OPEN || settled) return fail(new Error('cancelled'));
       void sealer
-        .seal({ t: 'close', reason: 'site cancelled' })
-        .then((f) => s.send(JSON.stringify(f)))
+        .send({ t: 'close', reason: 'site cancelled' }, (f) => s.send(JSON.stringify(f)))
         .catch(() => undefined)
         .finally(() => fail(new Error('cancelled')));
     });

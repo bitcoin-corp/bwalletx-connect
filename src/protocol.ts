@@ -215,16 +215,42 @@ export async function deriveSession(mine: PrivateKey, theirs: string, channel: s
   return { key, code };
 }
 
-/** One direction-aware encrypted pipe. `me` is the sender role used in the AAD. */
+/**
+ * One direction-aware encrypted pipe. `me` is the sender role used in the AAD.
+ *
+ * The other side takes frames in the order of their numbers, and encrypting takes a different time for each. So each
+ * direction has one queue: a frame gets its number, is encrypted and is handed over before the next one starts. A
+ * frame that fails uses up its number (a gap is fine) and never holds up the ones after it.
+ */
 export class Sealer {
   private sent = 0;
   private lastSeen = 0;
+  private queue: { out: Promise<unknown>; in: Promise<unknown> } = { out: Promise.resolve(), in: Promise.resolve() };
   constructor(
     private key: CryptoKey,
     private me: Role,
   ) {}
 
-  async seal(msg: PairMessage): Promise<SealedFrame> {
+  private next<T>(way: 'out' | 'in', run: () => Promise<T>): Promise<T> {
+    const mine = this.queue[way].then(run);
+    this.queue[way] = mine.catch(() => undefined);
+    return mine;
+  }
+
+  /**
+   * Seal `msg` and hand the frame to `put`, in the order `send` was called. `put` must send it (or decide not to)
+   * there and then: it is the only place where the order is certain. Rejects with what the encryption or `put` threw.
+   */
+  send(msg: PairMessage, put: (frame: SealedFrame) => void): Promise<void> {
+    return this.next('out', async () => put(await this.encrypt(msg)));
+  }
+
+  /** The frame alone. To send it over a socket use `send`. */
+  seal(msg: PairMessage): Promise<SealedFrame> {
+    return this.next('out', () => this.encrypt(msg));
+  }
+
+  private async encrypt(msg: PairMessage): Promise<SealedFrame> {
     const s = ++this.sent;
     const n = crypto.getRandomValues(new Uint8Array(12));
     const ct = new Uint8Array(
@@ -237,8 +263,12 @@ export class Sealer {
     return { s, n: b64(n), d: b64(ct) };
   }
 
-  /** Decrypts a frame from the other side; null for replays, reflections or tampering. */
-  async open(f: SealedFrame): Promise<PairMessage | null> {
+  /** Decrypts a frame from the other side; null for replays, reflections or tampering. One at a time, as they came. */
+  open(f: SealedFrame): Promise<PairMessage | null> {
+    return this.next('in', () => this.decrypt(f));
+  }
+
+  private async decrypt(f: SealedFrame): Promise<PairMessage | null> {
     if (!Number.isInteger(f.s) || f.s <= this.lastSeen) return null;
     const from: Role = this.me === 'site' ? 'wallet' : 'site';
     try {
@@ -247,20 +277,20 @@ export class Sealer {
         this.key,
         fromB64(f.d),
       );
-      this.lastSeen = f.s;
+      this.lastSeen = Math.max(this.lastSeen, f.s);
       return JSON.parse(dec.decode(pt)) as PairMessage;
     } catch {
       return null;
     }
   }
 
-  /** For resuming a session after a reload: continue counters where they were. */
+  /** For resuming a session after a reload: continue counters where they were (never further back). */
   get counters() {
     return { sent: this.sent, lastSeen: this.lastSeen };
   }
   restore(c: { sent: number; lastSeen: number }) {
-    this.sent = c.sent;
-    this.lastSeen = c.lastSeen;
+    this.sent = Math.max(this.sent, c.sent);
+    this.lastSeen = Math.max(this.lastSeen, c.lastSeen);
   }
 }
 
