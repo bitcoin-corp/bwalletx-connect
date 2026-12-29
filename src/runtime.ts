@@ -10,6 +10,7 @@
  * data-bwalletx-hosted="off">` and `BWALLETX_CONNECT_HOSTED=off` all mean "this bundle", and none of them touch window.
  * The hosted script only connects and signs through the wallet, like this bundle; neither ever holds a key.
  */
+import type { OpenPrompt } from './open-prompt.js';
 import { VERSION } from './version.js';
 
 export const DEFAULT_HOST = 'https://connect.bwalletx.com';
@@ -61,6 +62,11 @@ export interface ConnectConfig {
   canary?: boolean;
   /** ms from injection before falling back to this bundle. Default 1500. */
   timeoutMs?: number;
+  /**
+   * While a request waits for a wallet on the same phone, "Open bWalletX" is shown until the answer comes. false: never;
+   * a function: draw your own (open-prompt.ts). Default true. Can be set at any time.
+   */
+  openPrompt?: OpenPrompt;
 }
 
 type Lock = 'hosted' | 'bundled';
@@ -128,6 +134,9 @@ export function configureConnect(c: ConnectConfig): void {
   if (c.hosted === false && !s.lock) s.lock = 'bundled';
   if (c.hosted === true && s.load === 'off') s.load = undefined;
 }
+
+/** What was set for the page, for whichever copy runs. */
+export const connectConfig = (): Readonly<ConnectConfig> => page().config;
 
 /** Which copy this page runs. `using` is undefined until the first flow call decides. */
 export function connectRuntime(): { version: string; channel: string; using?: Lock; hostedVersion?: string; load?: string } {

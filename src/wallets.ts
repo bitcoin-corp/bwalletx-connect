@@ -105,12 +105,14 @@ export function pairingOption(pairing: PairingOptions | (() => PairingOptions)):
     async connect(c) {
       const p0 = typeof pairing === 'function' ? pairing() : pairing;
       const p = c?.login ? { ...p0, login: c.login } : p0;
-      // Same phone with a sign-in to fold: always a fresh link. It opens bWalletX with Connect and the sign-in on one
-      // card and comes back; a stored pairing would leave the request waiting in an app that is in the background.
-      const fresh = !!(p.returnTo && c?.login);
+      // Same phone, and something is asked for straight away (a sign-in, or who it is): always a fresh link. It opens
+      // bWalletX with all of it on one card and comes back; with a stored pairing the request would wait in an app that
+      // is in the background.
+      const fresh = !!p.returnTo && (!!c?.login || c?.identity !== false);
       try {
         const w = (fresh ? null : await restorePairing(p)) ?? (await pairBwalletX(p));
         if (w.signedIn) return { wallet: w, payer: w, identityKey: w.signedIn.identityKey, optionId: opt.id, kind: opt.kind };
+        if (w.identityKey) return { wallet: w, payer: w, identityKey: c?.identity === false ? null : w.identityKey, optionId: opt.id, kind: opt.kind };
         return await brc100Connected(w, opt, c);
       } finally {
         // 0.9.5: the pairing card (pairingModal) closes once connect settles. Nothing closed it on the provider path,

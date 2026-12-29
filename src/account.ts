@@ -55,6 +55,7 @@ export function signInErrorText(e: unknown): string {
   // 0.7.0: the Metanet option says the one thing to fix ("Open it, then try again").
   if ((e as { name?: unknown } | null)?.name === 'MetanetUnreachableError') return (e as Error).message;
   const code = (e as { code?: unknown } | null)?.code;
+  if (code === 'TOP_PAGE_NEEDED') return 'Open this page on its own to sign in, not inside another page';
   if (code === 'NOT_FOUND') return 'bWalletX was not found in this browser';
   const msg = e instanceof Error ? e.message : String(e ?? '');
   if (/lock/i.test(msg)) return 'Your wallet is locked. Unlock it and try again';

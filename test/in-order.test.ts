@@ -408,18 +408,18 @@ describe.each([['localStorage', false], ['a storage that answers later', true]])
     await expect(A.getPublicKey({ identityKey: true })).resolves.toBeTruthy();
   });
 
-  it('one took its number before the other sent, and is connected again before it is ready: a new number', async () => {
-    const { phone, A, B, watch, numbers } = await tabs();
+  it('one took its number, and a tab it cannot hear sends meanwhile: a new number', async () => {
+    const { m, A, watch, numbers, stored } = await tabs();
     await spend(A);
-    slowEncrypt(1_400, 0);
-    const slow = spend(A);
-    await wait(10);
-    await spend(B);
-    await wait(1_150); // A's socket was closed for B's; it is back by now
+    slowEncrypt(100, 0);
     watch();
+    const slow = spend(A);
+    await wait(30);
+    const [key, raw] = [...m.entries()][0];
+    m.set(key, JSON.stringify({ ...JSON.parse(raw), sent: 50 }));
     await expect(slow).resolves.toBeTruthy();
-    expect(numbers).toHaveLength(1);
-    expect(phone.requests).toHaveLength(3);
+    expect(numbers).toEqual([51]);
+    expect(stored().sent).toBe(51);
   });
 
   it('one is still encrypting when the other sends: it takes a new number', async () => {

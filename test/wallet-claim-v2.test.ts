@@ -346,7 +346,9 @@ describe('wallet claim v2: v1 pairings reconnect without the QR digest', () => {
     expect(model.m.owner).not.toBe(oldSc);
     expect(stored(storage).sc).toBe(model.m.owner);
     expect(stored(storage).sn).toBeUndefined();
-    // And a fresh page load gets straight in with it.
+    // And a fresh page load gets straight in with it (with those tabs gone; else it would go through theirs).
+    tabA!.close();
+    tabB!.close();
     const tabC = await restorePairing({ storage, socket: model.socket, callTimeoutMs: 600 });
     const later = relay.urls.length;
     await tabC!.getPublicKey({ identityKey: true }).catch(() => {});

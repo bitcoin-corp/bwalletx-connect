@@ -20,7 +20,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { WalletInterface } from '@bsv/sdk';
-import { clearPairing, hasReturnFragment, onPageWake } from './pair.js';
+import { clearPairing, onPageWake } from './pair.js';
 import { declareWalletTheme } from './theme.js';
 import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
 import {
@@ -31,7 +31,7 @@ import type { ConnectedWallet, WalletOption } from './wallets.js';
 import { accountLabel, avatarUrlFor, lookupPaymail, rememberIdentity, signInErrorText } from './account.js';
 import { PaymentError, type BuyTokenRequest, type PayOptions, type PayRequest, type PayResult } from './pay.js';
 import {
-  buyToken, chooseWallet, discoverWallets, pairingModal, pay, pickWallet, resumeReturnedPairing, runConnect, runSilentMetanet,
+  buyToken, chooseWallet, discoverWallets, pairingModal, pay, pickWallet, resumeConnect, runConnect, runSilentMetanet,
   silentAttemptUsed, tip,
 } from './flows.js';
 import { afterHostedSettles } from './runtime.js';
@@ -405,33 +405,35 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   // 0.9.0: bWalletX sent the user back here after Connect on the same phone (#bwx=ok&rid=…, often a NEW tab): finish
   // the pairing saved for that rid and post the sign-in folded into Connect to verifyUrl.
   useEffect(() => {
-    if (!hasReturnFragment()) return;
     let live = true;
-    void resumeReturnedPairing()
-      .then(async (r) => {
+    // One attempt for each page load, whatever mounts twice (React's development mode does).
+    void resumeConnect({
+      verify: async (login) => {
+        const c = props.current;
+        if (!c.verifyUrl) return {};
+        const verified = await postJson(c.verifyUrl, { identityKey: login.identityKey, nonce: login.nonce, signature: login.signature });
+        rememberIdentity(login.identityKey);
+        return verified;
+      },
+    })
+      .then((r) => {
         if (!live || !r) return;
         const c = props.current;
-        let verified: Record<string, unknown> = {};
-        if (r.login && c.verifyUrl) {
-          verified = await postJson(c.verifyUrl, { identityKey: r.login.identityKey, nonce: r.login.nonce, signature: r.login.signature });
-          rememberIdentity(r.login.identityKey);
-        }
-        if (!live) return;
+        const verified = (r.verified ?? {}) as Record<string, unknown>;
         payer.current = r.wallet;
         setState((s) => ({
           ...s,
           status: 'connected',
-          identityKey: r.login?.identityKey ?? s.identityKey,
+          identityKey: r.identityKey ?? s.identityKey,
           handle: (verified.handle as string | undefined) ?? s.handle,
           paymail: (verified.paymail as string | undefined) ?? s.paymail,
           wallet: r.wallet,
           walletId: 'bwalletx-pairing',
           walletType: 'bwalletx',
-          signedIn: !!(r.login && c.verifyUrl) || s.signedIn,
+          signedIn: !!(r.signIn && c.verifyUrl) || s.signedIn,
           error: null,
         }));
-        // The wallet returns to this origin's root (review 22 Nov 2026); go back to the page the sign-in started on.
-        if (r.page && typeof location !== 'undefined' && `${location.origin}${location.pathname}` !== r.page) location.replace(r.page);
+        // The wallet returns to this origin's root (review 22 Nov 2026); resumeConnect goes on to the page they started on.
       })
       .catch((e) => {
         if (live) fail(e);

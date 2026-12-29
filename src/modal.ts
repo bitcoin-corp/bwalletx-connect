@@ -3,12 +3,12 @@
  * when called in a browser.
  */
 import qrcode from 'qrcode-generator';
-import type { PairingOptions } from './pair.js';
+import { noteSameDevice, type PairingOptions } from './pair.js';
 import { isLocalDesktop, type WalletOption } from './wallets.js';
 import { metanetOffered, metanetOption, METANET_NOTE } from './metanet.js';
 import { GET_URL, markSvg } from './element.js';
 import { chooserOrder, isPresentBwalletX, substrateOf } from './choice.js';
-import { isTouchDevice } from './device.js';
+import { framedOnTouch, isTouchDevice, topPageError } from './device.js';
 import { browserHint } from './protocol.js';
 
 export { isTouchDevice };
@@ -219,12 +219,30 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
   // 0.9.0, same phone: ask bWalletX to send the user back to this page after Connect (it can't otherwise: Safari and
   // Chrome never come back on their own), and say which browser to return to.
   const sameDevice = o.mode === 'app' || ((o.mode ?? 'auto') !== 'qr' && isTouchDevice());
+  const cancelButton = () => {
+    const cancel = el('button', 'bwx-btn', 'Cancel');
+    cancel.onclick = () => {
+      o.onCancel?.();
+      ac.abort();
+    };
+    return cancel;
+  };
   // origin + path only: a query (OAuth codes, tokens) or fragment never goes into a pairing link (review 22 Nov 2026).
   const here = typeof location !== 'undefined' ? `${location.origin}${location.pathname}` : '';
   return {
     signal: ac.signal,
     close,
     ...(sameDevice && here && { returnTo: here }),
+    onStart() {
+      if (typeof document === 'undefined' || ac.signal.aborted) return;
+      close();
+      ui = mount();
+      const p = el('p', '', 'One moment…');
+      p.setAttribute('role', 'status');
+      const row = el('div', 'bwx-row');
+      row.append(cancelButton());
+      ui.box.append(el('h2', '', o.title ?? 'Connect bWalletX'), p, row);
+    },
     onPaired() {
       // Connected. With an older bWalletX the sign-in is a second approval there: say so, and offer the way back.
       const p = ui?.box.querySelector('p');
@@ -248,11 +266,7 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
       shownVia = via;
       const app = via === 'app';
       const h = el('h2', '', o.title ?? 'Connect bWalletX');
-      const cancel = el('button', 'bwx-btn', 'Cancel');
-      cancel.onclick = () => {
-        o.onCancel?.();
-        ac.abort();
-      };
+      const cancel = cancelButton();
       codeEl = el('div', 'bwx-code', '');
       codeEl.setAttribute('aria-live', 'polite');
       if (app) {
@@ -263,11 +277,13 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
         const open = el('a', 'bwx-btn bwx-primary', 'Open bWalletX');
         open.href = appPairHref(link);
         open.rel = 'noopener';
+        open.addEventListener('click', () => noteSameDevice(link, 'app'));
         // The web wallet opens on this same request (no copy and paste); its Return comes back here too.
         const web = el('a', 'bwx-btn', 'Use the web wallet instead');
         web.href = webWalletPairUrl(link);
         web.target = '_blank';
         web.rel = 'noopener';
+        web.addEventListener('click', () => noteSameDevice(link, 'web'));
         stack.append(open, web, cancel);
         ui.box.append(h, p, codeEl, stack);
         return;
@@ -280,6 +296,7 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
         open.href = webWalletPairUrl(link);
         open.target = '_blank';
         open.rel = 'noopener';
+        open.addEventListener('click', () => noteSameDevice(link, 'web'));
         const copy = el('button', 'bwx-btn', 'Copy link');
         copy.onclick = () => void navigator.clipboard?.writeText(link).then(() => (copy.textContent = 'Copied'));
         stack.append(open, copy, cancel);
@@ -398,6 +415,11 @@ function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string
  */
 export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOptions = {}): Promise<WalletOption | null> {
   if (typeof document === 'undefined') return Promise.resolve(null);
+  // On a phone the ways to bWalletX don't work from inside a frame: say so now, not after a choice.
+  if (framedOnTouch()) {
+    options = options.filter((w) => w.kind !== 'pairing');
+    if (!options.length) return Promise.reject(topPageError());
+  }
   nextVia = null;
   return new Promise((resolve) => {
     const ui = mount();

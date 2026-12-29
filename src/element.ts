@@ -79,7 +79,7 @@ import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
-import { hasReturnFragment, onPageWake, resumeReturnedPairing } from './pair.js';
+import { hasReturnFragment, onPageWake, resumeConnect } from './pair.js';
 import {
   metanetOffered, metanetOption, rememberKnownIdentityKey, silentAttemptUsed, METANET_LABEL, METANET_NOTE, METANET_REMEMBERED_NOTE,
   METANET_OPTION_ID, METANET_TYPE, NOT_YOU_LABEL, warnIfNoLogout,
@@ -318,7 +318,8 @@ function createClass(): CustomElementConstructor {
       this.#unwake?.();
       this.#unwake = onPageWake(() => void this.#recheck());
       // 0.9.0: bWalletX sent the user back here after Connect on the same phone: finish that sign-in first.
-      if (hasReturnFragment())
+      // Inside a provider that is the provider's to do.
+      if (hasReturnFragment() && !this.#controlled)
         void this.#resumeReturn().then((done) => (done ? undefined : this.#restore().then(() => this.#silentMetanet())));
       else void this.#restore().then(() => this.#silentMetanet());
     }
@@ -332,22 +333,22 @@ function createClass(): CustomElementConstructor {
      */
     async #resumeReturn(): Promise<boolean> {
       if (!hasReturnFragment()) return false;
-      const r = await resumeReturnedPairing().catch(() => null);
-      if (!r?.login) return false;
-      const { identityKey, nonce, signature } = r.login;
       const verifyUrl = this.#attr('verify-url');
-      let response: { handle?: string; paymail?: string } | null = null;
+      let r: Awaited<ReturnType<typeof resumeConnect>>;
       try {
-        if (verifyUrl) response = await postJson<{ handle?: string; paymail?: string }>(verifyUrl, { identityKey, nonce, signature });
+        r = await resumeConnect({
+          ...(verifyUrl && { verify: ({ identityKey, nonce, signature }) => postJson(verifyUrl, { identityKey, nonce, signature }) }),
+        });
       } catch (error) {
         this.#emit('bwalletx-error', { error });
         return false;
       }
+      if (!r?.signIn) return false;
+      const { identityKey, nonce, signature } = r.signIn;
+      const response = verifyUrl ? ((r.verified ?? null) as { handle?: string; paymail?: string } | null) : null;
       if (verifyUrl) rememberIdentity(identityKey);
       if (this.#stateful && !this.#controlled) this.#signedIn({ identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null });
       this.#emit('bwalletx-signed-in', { identityKey, method: 'pairing', nonce, signature, response });
-      // The wallet returns to this origin's root (review 22 Nov 2026); go back to the page the sign-in started on.
-      if (r.page && `${location.origin}${location.pathname}` !== r.page) location.replace(r.page);
       return true;
     }
 

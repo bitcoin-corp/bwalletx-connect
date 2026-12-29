@@ -1,6 +1,9 @@
-import { PrivateKey, Utils, type WalletInterface } from '@bsv/sdk';
+import { PrivateKey, ProtoWallet, Utils, type WalletInterface } from '@bsv/sdk';
+import { framedOnTouch, isTouchDevice, topPageError } from './device.js';
+import { promptWhile, type OpenPrompt, type SameDevice } from './open-prompt.js';
 import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
+import { Tabs, type Answer, type Handed } from './tabs.js';
 import {
   DEFAULT_RELAY,
   LOGIN_EXPIRY_RE,
@@ -12,6 +15,7 @@ import {
   Sealer,
   deriveSession,
   isSealed,
+  loginMessageFor,
   claimDigest,
   newChannel,
   newClaim,
@@ -63,13 +67,24 @@ export interface PairConnectionOptions {
    * socket is reopened. Default: those document/window events. Tests pass their own.
    */
   onWake?: (fn: () => void) => () => void;
+  /**
+   * While a request waits for a wallet on this same phone, "Open bWalletX" is shown until the answer comes. false: never;
+   * a function: draw your own (WaitingRequest: href, label, action; return a function that takes it away). Default: what
+   * configureConnect({ openPrompt }) says, else the built-in bar. Nothing is shown for a wallet on another device.
+   */
+  openPrompt?: OpenPrompt;
 }
 
 export interface PairingOptions extends PairConnectionOptions {
-  /** Show this link as a QR code, and as text to copy (web.bwalletx.com takes it pasted). */
+  /**
+   * Show this link as a QR code, and as text to copy (web.bwalletx.com takes it pasted). Called once the pairing service
+   * is ready for the wallet, so a wallet that opens it at once is never turned away.
+   */
   onLink: (link: string) => void;
   /** Show this 4-digit code. The wallet shows the same one; the user checks they match. */
   onCode: (code: string) => void;
+  /** Pairing has started and the link isn't ready yet: say that it's on its way. onLink follows, or the promise rejects. */
+  onStart?: () => void;
   /** (0.9.0) The wallet tapped Connect. The sign-in (if any) comes next; a modal can say "approve in bWalletX". */
   onPaired?: () => void;
   signal?: AbortSignal;
@@ -124,6 +139,8 @@ export type PairedWallet = WalletInterface & {
    * second trip to the phone.
    */
   readonly signedIn?: FoldedSignIn;
+  /** The identity key, when the wallet gave it with Connect: getPublicKey({ identityKey: true }) then answers from here. */
+  readonly identityKey?: string;
 };
 
 interface StoredPairing {
@@ -149,6 +166,8 @@ interface StoredPairing {
   sn?: string;
   /** (0.9.2) When `sn` was written (ms). Another tab's pending claim younger than PENDING_MS is never replaced. */
   sa?: number;
+  /** The wallet is on this same phone: its app, or the web wallet in another tab. */
+  sd?: SameDevice;
 }
 
 /** A pairing in progress, saved for the tab the wallet returns to (keyed by the link's one-time `rid`). */
@@ -165,6 +184,10 @@ interface PendingReturn {
   page?: string;
   at: number;
   ln?: string;
+  /** The nonce is the page's own (no sign-in was asked for): it only brings the identity key. */
+  own?: true;
+  /** Which wallet on this phone the person opened. */
+  via?: SameDevice;
   /** Set (instead of deleting the entry) when a tab took it, so the other tab knows to stop. */
   taken?: number;
 }
@@ -175,7 +198,20 @@ const RETURN_TTL_MS = 10 * 60 * 1000;
 const OPEN = 1;
 const CONNECTING = 0;
 const RESEND_DEDUPE_MS = 1500;
-const REOPEN_MS = 1000;
+/** Between tries to connect again, with a little chance in it so that two pages don't go in step. */
+const REOPEN_STEPS = [1000, 2000, 4000, 8000, 15_000, 30_000];
+const reopenIn = (tries: number) => REOPEN_STEPS[Math.min(tries, REOPEN_STEPS.length - 1)]! * (0.85 + Math.random() * 0.3);
+/** While another tab is connected: how often to make sure that it still is. */
+const OTHER_TAB_MS = 5_000;
+/** A connection that isn't up by then won't be. */
+const OPEN_MS = 10_000;
+/**
+ * The pairing service takes 60 messages a minute for the two sides together, and a request brings an answer: each counts as
+ * two here. This side stops short of 60 and waits, which leaves room for what the wallet says by itself.
+ */
+export const PER_MINUTE = 52;
+/** Out of sight for longer than this, a phone may have closed the connection without telling the page. */
+const ASLEEP_MS = 5_000;
 /** Saying goodbye to the wallet is best effort: the pairing goes after this, said or not. */
 const GOODBYE_MS = 2_000;
 const within = (ms: number, p: Promise<unknown>) => {
@@ -186,9 +222,13 @@ const removed = () => new Error('This pairing was removed. Pair again.');
 const maybeSent = (why: string) =>
   Object.assign(new Error(`${why} It may still have done this: check bWalletX before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT' });
 
+/** Storage that no other tab can see. */
+const alone = new WeakSet<PairStorage>();
 function memoryStorage(): PairStorage {
   const m = new Map<string, string>();
-  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
+  const store: PairStorage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
+  alone.add(store);
+  return store;
 }
 
 function defaultStorage(): PairStorage {
@@ -223,6 +263,22 @@ export function onPageWake(fn: () => void): () => void {
 }
 
 const visible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+/** May it connect again now? A phone freezes a page that is out of sight; a computer's goes on, and may be waiting for an approval. */
+const awake = () => visible() || !isTouchDevice();
+
+/** When a connection from before may be dead although it says it's open: the page was asleep, or the network changed. */
+let doubtAt = 0;
+if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  let hiddenAt = 0;
+  document.addEventListener?.('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else {
+      if (hiddenAt && Date.now() - hiddenAt > ASLEEP_MS) doubtAt = Date.now();
+      hiddenAt = 0;
+    }
+  });
+  window.addEventListener('online', () => (doubtAt = Date.now()));
+}
 
 /**
  * Review 3 (22 Nov 2026): the wallet's return fragment (#bwx=ok&rid=…&wk=…&f=…) leaves the address bar as soon as this
@@ -230,11 +286,26 @@ const visible = () => typeof document === 'undefined' || document.visibilityStat
  * after connect), so history sync, analytics or session replay never read it. It is kept here, in memory, for
  * resumeReturnedPairing and a waiting pairBwalletX. Load connect before third-party scripts.
  */
-let stashedReturn = '';
+interface OnePage {
+  /** The return, taken off the address. */
+  hash: string;
+  /** What came of it, once for each page load (resumeConnect). */
+  back: Promise<ResumedPairing | null | 'unfinished'> | null;
+  verified: Promise<unknown> | null;
+  /** Pairings this page itself waits for: their return, in this same tab, is theirs. */
+  waiting: Set<string>;
+}
+// One for the page, also when it holds two copies of this module (the CommonJS entries each carry their own).
+const onePage = ((globalThis as unknown as Record<symbol, OnePage | undefined>)[Symbol.for('bwalletx.connect.return.v1')] ??= {
+  hash: '',
+  back: null,
+  verified: null,
+  waiting: new Set(),
+});
 const isReturnHash = (h: string) => /(^#|&)bwx=ok(&|$)/.test(h);
 function stripReturnHash() {
   if (typeof location === 'undefined' || !isReturnHash(location.hash)) return;
-  stashedReturn = location.hash;
+  onePage.hash = location.hash;
   keepBundled(); // the hosted copy never saw this hash
   try {
     history.replaceState(history.state, '', `${location.pathname}${location.search}`);
@@ -245,11 +316,11 @@ function stripReturnHash() {
 stripReturnHash();
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('hashchange', stripReturnHash);
 /** (0.9.0) bWalletX's return is waiting to be finished (resumeReturnedPairing). */
-export const hasReturnFragment = () => !!stashedReturn;
-const defaultHash = () => stashedReturn;
+export const hasReturnFragment = () => !!onePage.hash;
+const defaultHash = () => onePage.hash;
 const defaultHref = () => (typeof location !== 'undefined' ? location.href : '');
 const defaultReplace = (url: string) => {
-  stashedReturn = ''; // taken
+  onePage.hash = ''; // taken
   try {
     if (typeof history !== 'undefined') history.replaceState(history.state, '', url);
   } catch {
@@ -327,11 +398,35 @@ export function pruneReturns(store: PairStorage | null | undefined, now = Date.n
   }
 }
 
+const viaOf = new Map<string, SameDevice>();
+const waitingHere = onePage.waiting;
+/** The person opened this wallet on this phone with this link (pairingModal): later requests know what to bring to the front. */
+export function noteSameDevice(link: string, via: SameDevice) {
+  let rid: string | null = null;
+  try {
+    rid = new URL(link).searchParams.get('rid');
+  } catch {
+    /* not a link of ours */
+  }
+  if (!rid) return;
+  viaOf.set(rid, via);
+  const store = defaultStorage();
+  void readPending(store, rid).then((p) => (p && !p.taken && p.via !== via ? writePending(store, { ...p, via }) : undefined));
+}
+
 const CLAIM_RE = /^[A-Za-z0-9_-]{22,64}$/;
 
 /** (0.9.2) The code bWalletX itself answers with when a pairing has ended; sites already handle it. */
 const REPAIR_NEEDED = 'REPAIR_NEEDED';
+/** The pairing service's close code when the same side connects again somewhere else. */
+const REPLACED = 4001;
 const PROBE_MS = 10_000;
+/** The first connection of a pairing is tried this often before the person is told. */
+const FIRST_TRIES = 3;
+const store = (storage: PairStorage, key: string, p: StoredPairing) =>
+  Promise.resolve()
+    .then(() => storage.setItem(key, JSON.stringify(p)))
+    .catch(() => {});
 /** How long another tab's pending claim counts as in flight (its socket opens or fails well within this). */
 const PENDING_MS = 30_000;
 
@@ -352,6 +447,7 @@ function parseStored(raw: string | null): StoredPairing | null {
     if (p.wv !== undefined && p.wv !== 2) delete p.wv;
     if (p.sn !== undefined && (typeof p.sn !== 'string' || !CLAIM_RE.test(p.sn))) delete p.sn;
     if (p.sa !== undefined && !n(p.sa)) delete p.sa;
+    if (p.sd !== undefined && p.sd !== 'app' && p.sd !== 'web') delete p.sd;
     return p as StoredPairing;
   } catch {
     return null;
@@ -378,6 +474,22 @@ function foldedFrom(login: ReadyLogin | undefined, nonce: string | undefined): F
   if (typeof login.k !== 'string' || !/^0[23][0-9a-f]{64}$/i.test(login.k)) return undefined;
   if (typeof login.sig !== 'string' || !/^[0-9a-f]{16,200}$/i.test(login.sig) || login.sig.length % 2) return undefined;
   return { identityKey: login.k.toLowerCase(), signature: Utils.toArray(login.sig, 'hex'), nonce };
+}
+
+/** Did this identity key sign our own nonce for this page? Only then is it taken for the wallet's without asking again. */
+async function provesKey(f: FoldedSignIn, origin: string, expires: string): Promise<boolean> {
+  try {
+    const { valid } = await new ProtoWallet('anyone').verifySignature({
+      protocolID: [2, 'bwallet sign in'],
+      keyID: f.nonce,
+      counterparty: f.identityKey,
+      data: Utils.toArray(loginMessageFor(origin, f.nonce, expires), 'utf8'),
+      signature: f.signature,
+    });
+    return !!valid;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -415,7 +527,12 @@ type Waiting = {
   sent: boolean;
 };
 
-type Answer = Extract<PairMessage, { t: 'res' }>;
+/** A request sent for another tab. */
+type Guest = { action: string; params: unknown; until: number };
+interface LinkExtras {
+  openPrompt?: OpenPrompt;
+  identityKey?: string;
+}
 
 class Link {
   private ws: SocketLike | null = null;
@@ -424,7 +541,16 @@ class Link {
   private forgotten = false;
   /** `forget()` was called: nothing new is started. */
   private leaving = false;
-  private bus: BroadcastChannel | null = null;
+  private tabs!: Tabs;
+  private signedIn: FoldedSignIn | undefined;
+  private guests = new Map<string, Guest>();
+  /** The pairing was seen in storage: if it is gone from there later, somebody removed it. */
+  private stored = false;
+  /** Tries to connect since something last came of it. */
+  private tries = 0;
+  private openedAt = 0;
+  /** When each message of the last minute went or came. */
+  private traffic: number[] = [];
   /**
    * (0.9.2) Set when the relay answered and refused every claim we hold (REPAIR_NEEDED). Calls then fail at once, with
    * no sockets and no probe, until the stored claims change (another tab rotated or re-paired) or a socket opens.
@@ -445,11 +571,35 @@ class Link {
     private socket: SocketFactory,
     private timeoutMs: number,
     wake: (fn: () => void) => () => void,
+    private extras: LinkExtras = {},
   ) {
     // iOS froze this tab while the user was in bWalletX and killed its socket: reopen it when the page is back, if a
     // call is still waiting for its answer (the wallet answers again, or the relay held the answer).
     this.unwake = wake(() => {
-      if (this.waiting.size) this.revive();
+      if (!this.waiting.size) return;
+      if (this.ws && this.openedAt < doubtAt) this.letGo();
+      this.tries = 0;
+      this.revive();
+    });
+    this.use(sealer);
+  }
+
+  /** Numbers and tabs, for the pairing in `p`. */
+  private use(sealer: Sealer) {
+    this.sealer = sealer;
+    this.tabs = new Tabs(alone.has(this.storage) ? null : this.p.c, {
+      connected: () => this.isOpen() || !!this.opening,
+      send: (r) => this.sendFor(r),
+      answered: (msg) => this.settle(msg),
+      free: () => {
+        // Not all at once: the first to connect says so to the others.
+        if (this.waiting.size && awake()) this.later(Math.random() * 200);
+      },
+      gone: () => {
+        if (this.forgotten) return;
+        this.drop();
+        this.endAll();
+      },
     });
     // Another tab of this site may use the same stored pairing: its numbers and ours are one row, or the wallet would
     // take the lower ones for messages it had before.
@@ -462,6 +612,8 @@ class Link {
     };
   }
 
+  private isOpen = () => !!this.ws && this.ws.readyState === OPEN;
+
   /** Take over a socket that is already open (the one pairing used). */
   adopt(ws: SocketLike) {
     this.ws = ws;
@@ -470,37 +622,120 @@ class Link {
 
   private wire(ws: SocketLike) {
     this.lastResend = 0; // counted for each socket: what couldn't go on the last one goes on this one
+    this.openedAt = Date.now();
     ws.onmessage = inOrder((ev: { data: unknown }) => this.onFrame(String(ev.data)));
     ws.onerror = null;
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.listen();
+      const replaced = (ev as { code?: number } | undefined)?.code === REPLACED;
+      if (!replaced) this.tabs.free();
       // Not an error (0.9.0): on a phone this is the tab going to sleep. Calls keep waiting (each has its timeout);
-      // the socket is reopened now if the page is showing, else when it is back.
-      if (this.waiting.size && visible()) this.later();
+      // the socket is reopened now if the page is showing, else when it is back. When another tab took over, it isn't
+      // taken back: `revive` asks that tab.
+      if (this.waiting.size && awake()) this.later();
     };
+    this.listen();
   }
 
-  private later() {
+  /** Hear the other tabs while there is something to say to them, or to hear. */
+  private listen() {
+    this.tabs.listen(!this.forgotten && (this.isOpen() || this.waiting.size > 0));
+  }
+
+  /** Close the connection without waiting to be told that it's closed. */
+  private letGo() {
+    const ws = this.ws;
+    this.ws = null;
+    if (!ws) return;
+    ws.onclose = null;
+    ws.onmessage = null;
+    try {
+      ws.close();
+    } catch {
+      /* closed */
+    }
+  }
+
+  private later(ms = reopenIn(this.tries++)) {
     clearTimeout(this.reopenTimer);
-    this.reopenTimer = setTimeout(() => this.waiting.size && this.revive(), REOPEN_MS);
+    this.reopenTimer = setTimeout(() => this.revive(), ms);
   }
 
+  /** Calls wait, and this tab isn't connected: through the tab that is, else connect. */
   private revive() {
-    if (this.forgotten) return;
+    if (this.forgotten || !this.waiting.size) return;
     const st = this.ws?.readyState;
     if (st === OPEN || st === CONNECTING) return;
-    this.ensure().catch(() => {
-      if (this.waiting.size && visible()) this.later();
+    clearTimeout(this.reopenTimer);
+    void (async () => {
+      await this.takeNewer();
+      if (this.tabs.usable && (await this.tabs.another())) {
+        // It has the connection: what was asked is answered there, and handed over. Never taken from it.
+        this.tabs.want([...this.waiting].filter(([, w]) => w.sent).map(([id]) => id));
+        await Promise.all([...this.waiting].filter(([, w]) => !w.sent).map(([id, w]) => this.throughOther(id, w)));
+        this.later(OTHER_TAB_MS);
+        return;
+      }
+      if (this.forgotten || !this.waiting.size || this.isOpen()) return;
+      await this.ensure();
+      await this.sendUnsent();
+    })().catch(() => {
+      if (this.waiting.size && awake()) this.later();
     });
+  }
+
+  /** Another tab sends it. True when this tab needn't: it was sent, or that tab will take it in a moment. */
+  private async throughOther(id: string, w: Waiting): Promise<boolean> {
+    if (w.sent) return true;
+    const how = await this.tabs.hand({ id, action: w.action, params: w.params, waits: this.timeoutMs });
+    if (how === 'sent') w.sent = true;
+    return how !== 'no';
+  }
+
+  /** For another tab. ⚠ With its id, so that the wallet runs it once whoever sends it. */
+  private async sendFor(r: Handed): Promise<'sent' | 'busy'> {
+    const known = this.guests.get(r.id);
+    if (known) return 'sent';
+    if (!this.isOpen()) await this.opening?.catch(() => {});
+    if (!this.isOpen()) return 'busy';
+    if (!(await this.room(() => Date.now() > r.until))) return 'busy';
+    await this.sealer.send({ t: 'req', id: r.id, action: r.action, params: r.params }, (frame) => {
+      if (Date.now() > r.until) throw new Error('Too late');
+      if (!this.isOpen()) throw new Error('Not connected to the bWalletX pairing service');
+      this.guests.set(r.id, { action: r.action, params: r.params, until: Date.now() + r.waits });
+      this.ws!.send(JSON.stringify(frame));
+    });
+    return 'sent';
+  }
+
+  /**
+   * Wait until another message may go: see PER_MINUTE. A call that waits here hasn't been sent, so nothing about it is in
+   * doubt. False: it was given up meanwhile.
+   */
+  private async room(over: () => boolean): Promise<boolean> {
+    for (;;) {
+      if (over()) return false;
+      const now = Date.now();
+      this.traffic = this.traffic.filter((t) => now - t < 60_000);
+      if (this.traffic.length < PER_MINUTE) {
+        this.traffic.push(now, now);
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, Math.min(1000, this.traffic[0]! + 60_000 - now + 5)));
+    }
   }
 
   /** ⚠ Never a lower number than the one that is stored: another tab may have gone further. */
   private persist() {
-    const write = (saved: StoredPairing | null) => {
+    const write = (saved: StoredPairing | null, other: boolean) => {
       if (this.forgotten) return;
       const { sent, lastSeen } = this.sealer.counters;
       this.p = { ...this.p, sent: Math.max(sent, saved?.sent ?? 0), lastSeen: Math.max(lastSeen, saved?.lastSeen ?? 0) };
+      if (saved) this.stored = true;
+      // A newer pairing is stored now, or this one was removed from there: neither is undone from here.
+      else if (other || this.stored) return;
       try {
         void Promise.resolve(this.storage.setItem(this.key, JSON.stringify(this.p))).catch(() => {});
       } catch {
@@ -508,44 +743,22 @@ class Link {
       }
     };
     if (this.forgotten) return;
-    const saved = this.readStored();
-    if (saved instanceof Promise) void saved.then(write);
-    else write(saved);
+    const now = this.readAny();
+    const go = (p: StoredPairing | null) => write(p && this.isMine(p) ? p : null, !!p && !this.isMine(p));
+    if (now instanceof Promise) void now.then(go);
+    else go(now);
   }
 
-  /** An answer came. ⚠ The wallet answers whichever tab is connected, so one for another tab's call is passed on to it. */
+  /** An answer to a call of this tab. ⚠ The wallet answers whichever tab is connected: one for another tab is passed on (`tabs`). */
   private settle(msg: Answer): boolean {
     const w = this.waiting.get(msg.id);
     if (!w) return false;
     clearTimeout(w.timer);
     this.waiting.delete(msg.id);
+    this.tries = 0;
     if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
     else w.resolve(msg.result);
     return true;
-  }
-
-  private openBus(): BroadcastChannel | null {
-    if (typeof BroadcastChannel === 'undefined') return null;
-    try {
-      const bus = new BroadcastChannel(`bwalletx-pair:${this.p.c}`); // this site's own pages only
-      (bus as { unref?: () => void }).unref?.(); // Node: never what keeps a process running
-      return bus;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Heard only while a call of ours waits. */
-  private listen() {
-    if (this.bus) return;
-    this.bus = this.openBus();
-    if (this.bus) this.bus.onmessage = (ev: MessageEvent) => void this.settle(ev.data as Answer);
-  }
-
-  private unlisten() {
-    if (this.waiting.size) return;
-    this.bus?.close();
-    this.bus = null;
   }
 
   private failAll(e: Error) {
@@ -573,14 +786,43 @@ class Link {
    * (localStorage), so a read followed by persist() has no await between them.
    */
   private readStored(): StoredPairing | null | Promise<StoredPairing | null> {
-    const mine = (raw: string | null) => {
-      const saved = parseStored(raw);
-      return saved && saved.c === this.p.c && saved.s === this.p.s && saved.k === this.p.k ? saved : null;
-    };
+    const p = this.readAny();
+    const mine = (x: StoredPairing | null) => (x && this.isMine(x) ? x : null);
+    return p instanceof Promise ? p.then(mine) : mine(p);
+  }
+
+  private isMine = (p: StoredPairing) => p.c === this.p.c && p.s === this.p.s && p.k === this.p.k;
+
+  /**
+   * Another tab paired again, so this one's pairing is an old one: the newer one is taken up. ⚠ Not while something that
+   * can't be asked twice waits for its answer: that comes on the old one.
+   */
+  private async takeNewer(): Promise<void> {
+    const p = await this.readAny();
+    if (!p || this.isMine(p) || p.pairedAt <= this.p.pairedAt || this.forgotten) return;
+    const acts = (x: { action: string; params: unknown }) => !safeToResend(x.action, x.params);
+    if ([...this.waiting.values()].some((w) => w.sent && acts(w)) || [...this.guests.values()].some((g) => Date.now() < g.until && acts(g))) return;
+    const { key } = await deriveSession(PrivateKey.fromHex(p.s), p.k, p.c);
+    if (this.forgotten || p.pairedAt <= this.p.pairedAt) return;
+    this.letGo();
+    this.tabs.listen(false);
+    const sealer = new Sealer(key, 'site');
+    sealer.restore(p);
+    Object.assign(this, { p, ended: null, mine: null, stored: true, traffic: [], lastResend: 0, tries: 0, opening: null });
+    this.extras = { openPrompt: this.extras.openPrompt }; // whose identity it was may have changed with it
+    this.signedIn = undefined;
+    this.guests.clear();
+    for (const w of this.waiting.values()) w.sent = false; // reads: asked again on the new one
+    this.use(sealer);
+    this.listen();
+  }
+
+  /** The stored record, whichever pairing it is. */
+  private readAny(): StoredPairing | null | Promise<StoredPairing | null> {
     try {
       const r = this.storage.getItem(this.key);
-      if (r && typeof (r as Promise<string | null>).then === 'function') return Promise.resolve(r).then(mine, () => null);
-      return mine(r as string | null);
+      if (r && typeof (r as Promise<string | null>).then === 'function') return Promise.resolve(r).then(parseStored, () => null);
+      return parseStored(r as string | null);
     } catch {
       return null;
     }
@@ -745,14 +987,24 @@ class Link {
     const e = Math.floor(Date.now() / 1000) + QR_LIFETIME_S - 10;
     const ws = this.socket(relaySocketUrl(this.p.r, this.p.c, 'site', e, sc, wc));
     return new Promise<void>((resolve, reject) => {
+      const no = () => {
+        clearTimeout(timer);
+        reject(new Error('Could not reach the bWalletX pairing service'));
+      };
+      const timer = setTimeout(() => {
+        ws.onopen = ws.onerror = ws.onclose = null;
+        ws.close();
+        no();
+      }, OPEN_MS);
       ws.onopen = () => {
+        clearTimeout(timer);
         onOpen?.();
         this.ws = ws;
         this.wire(ws);
         resolve();
       };
-      ws.onerror = () => reject(new Error('Could not reach the bWalletX pairing service'));
-      ws.onclose = () => reject(new Error('Could not reach the bWalletX pairing service'));
+      ws.onerror = no;
+      ws.onclose = no;
     });
   }
 
@@ -766,6 +1018,7 @@ class Link {
     const t = (f as { t?: string; error?: string }).t;
     if (t === 'relay') {
       const rf = f as { error?: string; peer?: string; role?: string };
+      if (rf.error === 'rate limited' || rf.error === 'queue full') return this.notTaken(rf.error);
       if (rf.error) return this.failAll(new Error(`bWalletX pairing service: ${rf.error}`));
       // The phone is back. bWalletX follows with a ready; a build that doesn't still gets the resend, once.
       if (rf.peer === 'joined' && rf.role === 'wallet') {
@@ -774,15 +1027,14 @@ class Link {
       }
       return;
     }
-    if (!isSealed(f)) return;
-    const msg = await this.sealer.open(f);
+    const msg = isSealed(f) ? await this.sealer.open(f) : null;
+    if (msg?.t !== 'res') this.traffic.push(Date.now()); // an answer was counted with its request
     if (!msg) return;
     this.persist();
     if (msg.t === 'res') {
       if (this.settle(msg)) return;
-      const bus = this.openBus();
-      bus?.postMessage(msg);
-      bus?.close();
+      this.guests.delete(msg.id);
+      this.tabs.pass(msg);
     } else if (msg.t === 'ready') {
       // Said at pairing and again whenever either side rejoins: ask again for anything unanswered, with the SAME ids
       // (bWalletX answers a repeated id from its stored answer; it never runs a request twice).
@@ -797,8 +1049,25 @@ class Link {
       }
     } else if (msg.t === 'close') {
       this.drop();
+      this.tabs.gone();
       this.failAll(new Error('bWalletX disconnected this site. Pair again.'));
     }
+  }
+
+  /**
+   * The pairing service dropped a message of ours and doesn't say which. ⚠ No call fails for it: one the person is just
+   * approving would be lost. A read is asked again, once there is room; anything else waits for its answer, since it may
+   * have got there.
+   */
+  private notTaken(why: string) {
+    if (why === 'rate limited') this.traffic = Array.from({ length: PER_MINUTE }, () => Date.now());
+    for (const w of this.waiting.values()) if (w.sent && safeToResend(w.action, w.params)) w.sent = false;
+    // With a full queue the wallet is away: its next `ready` asks again.
+    if (why === 'rate limited') void this.sendUnsent();
+  }
+
+  private async sendUnsent() {
+    for (const [id, w] of [...this.waiting]) if (!w.sent) await this.post(id, w).catch(() => {});
   }
 
   private async resend() {
@@ -809,8 +1078,13 @@ class Link {
       // re-sent: bWalletX's record of answered ids is in memory, so after iOS kills it a re-sent createAction would
       // show a second payment sheet. It keeps waiting for its own answer, and times out as "maybe sent".
       if (w.sent && !safeToResend(w.action, w.params)) continue;
-      if (this.ws?.readyState !== OPEN) return;
+      if (!this.isOpen()) return;
       await this.post(id, w, w.sent).catch(() => {}); // it keeps waiting, and the next one still goes
+    }
+    for (const [id, g] of this.guests) {
+      if (Date.now() > g.until) this.guests.delete(id);
+      else if (safeToResend(g.action, g.params) && this.isOpen() && (await this.room(() => !this.isOpen())))
+        await this.sealer.send({ t: 'req', id, action: g.action, params: g.params }, (f) => this.isOpen() && this.ws!.send(JSON.stringify(f))).catch(() => {});
     }
   }
 
@@ -818,9 +1092,11 @@ class Link {
    * Send one request, in its turn. Everything is asked again when its turn has come: by then the call may have been
    * answered or given up (it was told that nothing was sent), or `resend` may have sent it already.
    */
-  private post(id: string, w: Waiting, again = false): Promise<void> {
+  private async post(id: string, w: Waiting, again = false): Promise<void> {
+    const over = () => this.waiting.get(id) !== w || (w.sent && !again);
+    if (!(await this.room(over))) return;
     return this.sealer.send({ t: 'req', id, action: w.action, params: w.params }, (frame) => {
-      if (this.waiting.get(id) !== w || (w.sent && !again)) return;
+      if (over()) return;
       const ws = this.ws;
       if (!ws || ws.readyState !== OPEN) throw new Error('Not connected to the bWalletX pairing service');
       ws.send(JSON.stringify(frame));
@@ -844,13 +1120,22 @@ class Link {
       }, this.timeoutMs);
       this.waiting.set(id, { resolve, reject, timer, action, params, sent: false });
     });
+    this.tries = 0;
     this.listen();
-    const heard = () => this.unlisten();
+    const heard = () => this.listen();
     result.then(heard, heard); // and it can end while this is still waiting to send; the caller hears it from the return below
+    if (this.p.sd) promptWhile(result, this.p.sd, action, this.extras.openPrompt);
     try {
+      if (this.forgotten || this.leaving) throw removed();
+      await this.takeNewer();
+      const w = this.waiting.get(id)!;
+      // Another tab of this site is connected: it sends this one too, and this tab doesn't take the connection from it.
+      if (!this.isOpen() && this.tabs.usable && (await this.tabs.another()) && (await this.throughOther(id, w))) {
+        this.later(OTHER_TAB_MS);
+        return result;
+      }
       await this.ensure();
-      const w = this.waiting.get(id);
-      if (w) await Promise.race([this.post(id, w), result]); // given up while it waited its turn: say so at once
+      if (this.waiting.get(id) === w) await Promise.race([this.post(id, w), result]); // given up while it waited its turn: say so at once
     } catch (e) {
       if (!this.waiting.has(id)) return result; // it has its answer already
       // Couldn't send now (the tab is going to sleep, or the relay is unreachable this second): the call waits, and
@@ -860,7 +1145,7 @@ class Link {
         if (w) {
           clearTimeout(w.timer);
           this.waiting.delete(id);
-          this.unlisten();
+          this.listen();
         }
         throw removed();
       }
@@ -874,15 +1159,16 @@ class Link {
         }
         return result;
       }
-      if (visible()) this.later();
+      if (awake()) this.later();
     }
     return result;
   }
 
   close() {
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close();
+    const had = this.isOpen();
+    this.letGo();
+    if (had) this.tabs.free();
+    this.listen();
   }
 
   private drop() {
@@ -907,7 +1193,12 @@ class Link {
     }
     if (this.forgotten) return;
     this.drop();
-    // No answer can come any more.
+    this.tabs.gone();
+    this.endAll();
+  }
+
+  /** The pairing is gone: no answer can come any more. */
+  private endAll() {
     for (const [id, w] of [...this.waiting]) {
       clearTimeout(w.timer);
       this.waiting.delete(id);
@@ -916,15 +1207,16 @@ class Link {
   }
 
   wallet(signedIn?: FoldedSignIn): PairedWallet {
-    let keyGiven = false;
+    this.signedIn = signedIn;
+    const identityKey = () => this.signedIn?.identityKey ?? this.extras.identityKey;
     let sigGiven = false;
     const local = (method: string, params: unknown): Promise<unknown> | null => {
-      if (!signedIn) return null;
       const p = (params ?? {}) as Record<string, unknown>;
-      if (method === 'getPublicKey' && !keyGiven && p.identityKey === true && !p.protocolID && !p.counterparty) {
-        keyGiven = true;
-        return Promise.resolve({ publicKey: signedIn.identityKey });
-      }
+      // Given with Connect, and it doesn't change for as long as this pairing lasts: the wallet needn't be opened for it.
+      const known = identityKey();
+      if (method === 'getPublicKey' && known && p.identityKey === true && !p.protocolID && !p.counterparty)
+        return Promise.resolve({ publicKey: known });
+      if (!signedIn) return null;
       const proto = p.protocolID as unknown[] | undefined;
       if (
         method === 'createSignature' &&
@@ -945,6 +1237,7 @@ class Link {
         if (method === 'close') return () => this.close();
         if (method === 'forget') return () => this.forget();
         if (method === 'signedIn') return signedIn;
+        if (method === 'identityKey') return identityKey();
         if (typeof method !== 'string' || method === 'then' || method === 'toJSON') return undefined;
         return (params: unknown) => local(method, params) ?? this.call(method, params ?? {});
       },
@@ -974,6 +1267,8 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
   const readHash = opts.readHash ?? defaultHash;
   const replaceUrl = opts.replaceUrl ?? defaultReplace;
   if (!origin) return Promise.reject(new Error('pairBwalletX needs options.origin outside a browser'));
+  // Before anything is shown: the link would open inside the frame, and the app would never hear of it.
+  if (opts.returnTo && framedOnTouch()) return Promise.reject(topPageError());
 
   const siteKey = PrivateKey.fromRandom(); // a throwaway pairing key, not a wallet key
   const channel = newChannel();
@@ -988,8 +1283,12 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
   const sameDevice = !!page && isAllowedReturn(page, origin);
   const ret = sameDevice ? `${new URL(origin).origin}/` : '';
   const rid = sameDevice ? newRequestId() : undefined;
-  const ln = opts.login && LOGIN_NONCE_RE.test(opts.login.nonce) ? opts.login.nonce : undefined;
-  const lx = ln ? isoExpiry(opts.login!.expiresAt) ?? undefined : undefined;
+  // On this same phone the wallet is in the background again as soon as the person is back here, so what it can say is
+  // asked for with Connect. Without a sign-in of the site's, a nonce of our own brings the identity key with it.
+  const own = sameDevice && !opts.login;
+  const login = own ? { nonce: newRequestId(), expiresAt: expiry * 1000 } : opts.login;
+  const ln = login && LOGIN_NONCE_RE.test(login.nonce) ? login.nonce : undefined;
+  const lx = ln ? isoExpiry(login!.expiresAt) ?? undefined : undefined;
   const b: BrowserHint | undefined = sameDevice
     ? opts.browser ??
       (typeof navigator !== 'undefined' ? browserHintOf(navigator) : undefined)
@@ -1005,9 +1304,14 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
     let reopenTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingSaved = false;
     let returnWait: ReturnType<typeof setTimeout> | undefined;
+    let opening: ReturnType<typeof setTimeout> | undefined;
+    let tries = 0;
+    let shown = false;
     const done = () => {
       settled = true;
+      if (rid) waitingHere.delete(rid);
       clearTimeout(timer);
+      clearTimeout(opening);
       clearTimeout(reopenTimer);
       clearTimeout(returnWait);
       unwake();
@@ -1064,9 +1368,13 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
       const v2 = await readySaysV2(msg, siteKey, walletKey, channel);
       if (settled) return;
       done();
-      const p: StoredPairing = { v: 1, c: channel, r: relay, s: siteKey.toHex(), k: walletKey, ...sealer.counters, pairedAt: Date.now(), sc: siteClaim, ...(v2 && { wv: 2 as const }) };
-      await Promise.resolve(storage.setItem(key, JSON.stringify(p))).catch(() => {});
-      const link = new Link(p, sealer, storage, key, socket, opts.callTimeoutMs ?? 120_000, wake);
+      const p: StoredPairing = { v: 1, c: channel, r: relay, s: siteKey.toHex(), k: walletKey, ...sealer.counters, pairedAt: Date.now(), sc: siteClaim, ...(v2 && { wv: 2 as const }), ...(rid && { sd: viaOf.get(rid) ?? 'app' }) };
+      await store(storage, key, p);
+      const folded = foldedFrom(msg.login, ln);
+      const link = new Link(p, sealer, storage, key, socket, opts.callTimeoutMs ?? 120_000, wake, {
+        openPrompt: opts.openPrompt,
+        ...(folded && own && (await provesKey(folded, origin, lx!)) && { identityKey: folded.identityKey }),
+      });
       if (sock && sock.readyState === OPEN) link.adopt(sock);
       else sock?.close();
       try {
@@ -1074,7 +1382,7 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
       } catch {
         /* UI only */
       }
-      resolve(link.wallet(foldedFrom(msg.login, ln)));
+      resolve(link.wallet(own ? undefined : folded));
     };
 
     // The wallet signed in with Connect and sends the signature in its return (the fragment), not over the relay. Wait
@@ -1106,38 +1414,53 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
           // CTO 22 Nov 2026: a sign-in signature never counts when it came over the relay (a script that opened this
           // channel could be reading it). It comes only in the return fragment, in this browser.
           const relayed = { ...msg, login: undefined };
-          if (msg.ls && rid) await onSignedInSeeReturn(relayed, sock);
+          // Nobody waits for a return that only brings the identity key: that can be asked for later.
+          if (msg.ls && rid && !own) await onSignedInSeeReturn(relayed, sock);
           else await finish(relayed, sock);
         } else if (msg.t === 'close') fail(new Error('Pairing was declined in bWalletX'));
       });
 
-    const open = (first: boolean) => {
+    const open = () => {
       let s: SocketLike;
       try {
-        // The first connect opens the channel (with `wc`); later ones rejoin it with our claim.
-        s = socket(relaySocketUrl(relay, channel, 'site', expiry, siteClaim, first ? wc : undefined));
+        // The connect that opens the channel names the wallet's claim (`wc`); once it is open, later ones rejoin it with ours.
+        s = socket(relaySocketUrl(relay, channel, 'site', expiry, siteClaim, everOpen ? undefined : wc));
       } catch (e) {
-        if (first) return fail(e instanceof Error ? e : new Error(String(e)));
+        if (!everOpen) return fail(e instanceof Error ? e : new Error(String(e)));
         return;
       }
       ws = s;
-      s.onopen = () => {
-        everOpen = true;
-      };
-      s.onmessage = handler(s);
-      s.onerror = null;
-      s.onclose = () => {
+      const gone = () => {
+        clearTimeout(opening);
         if (settled || ws !== s) return;
         ws = null;
-        if (!everOpen) return fail(new Error('Could not reach the bWalletX pairing service'));
+        // Not up yet: a moment's trouble on the way is no reason to give up. The person sees that it's on its way.
+        if (!everOpen && ++tries >= FIRST_TRIES) return fail(new Error('Could not reach the bWalletX pairing service'));
         // 0.9.0: not a failure. On a phone the tab went to sleep while the user is in bWalletX; rejoin now if the
         // page is showing, else when it is back (the relay holds the wallet's frames meanwhile, and the wallet says
         // hello and ready again when we rejoin).
-        if (visible()) {
+        if (visible() || !everOpen) {
           clearTimeout(reopenTimer);
-          reopenTimer = setTimeout(revive, REOPEN_MS);
+          reopenTimer = setTimeout(revive, everOpen ? reopenIn(tries++) : 400 * tries);
         }
       };
+      opening = setTimeout(() => {
+        s.onopen = s.onclose = null;
+        s.close();
+        gone();
+      }, OPEN_MS);
+      s.onopen = () => {
+        clearTimeout(opening);
+        everOpen = true;
+        // Only now can a wallet join: shown any earlier, one that is quick would be turned away.
+        if (!shown && !settled) {
+          shown = true;
+          opts.onLink(link);
+        }
+      };
+      s.onmessage = handler(s);
+      s.onerror = null;
+      s.onclose = gone;
     };
 
     // The wallet sent the user back to this same tab (a hash change, or the page shown again with the hash).
@@ -1172,11 +1495,10 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
       if (settled) return;
       const st = ws?.readyState;
       if (st === OPEN || st === CONNECTING) return;
-      open(false);
+      open();
     };
     const unwake = wake(() => void revive());
 
-    open(true);
     const link = pairUrl({
       v: PAIR_VERSION,
       r: relay,
@@ -1187,13 +1509,20 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
       ...(sameDevice && rid && { ret, rid, ...(b && { b }) }),
       ...(ln && lx && { ln, lx }),
     });
-    if (rid)
-      void writePending(returns, { v: 1, c: channel, r: relay, s: siteKey.toHex(), sc: siteClaim, e: expiry, rid, ret, page, at: Date.now(), ...(ln && { ln }) })
+    if (rid) {
+      waitingHere.add(rid);
+      void writePending(returns, { v: 1, c: channel, r: relay, s: siteKey.toHex(), sc: siteClaim, e: expiry, rid, ret, page, at: Date.now(), ...(ln && { ln }), ...(own && { own }) })
         .then(() => readPending(returns, rid))
         .then((p) => {
           pendingSaved = !!p; // only an entry we know was written can later say "taken" by its absence
         });
-    opts.onLink(link);
+    }
+    try {
+      opts.onStart?.();
+    } catch {
+      /* UI only */
+    }
+    open();
   }));
 }
 
@@ -1229,9 +1558,17 @@ export interface ResumedPairing {
  * resume (no fragment, an unknown or used rid, or an expired one). BwalletXProvider and <bwalletx-signin> do this.
  */
 export async function resumeReturnedPairing(opts: ResumeOptions = {}): Promise<ResumedPairing | null> {
+  const r = await takeReturn(opts);
+  return r === 'unfinished' ? null : r;
+}
+
+/** 'unfinished': there was a pairing to finish, and the wallet couldn't be reached to confirm it. */
+async function takeReturn(opts: ResumeOptions): Promise<ResumedPairing | null | 'unfinished'> {
   const hash = opts.hash ?? defaultHash();
   const frag = parseReturnFragment(hash);
   if (!frag) return null;
+  // A pairing on this very page waits for it (the wallet came back to the same tab): that one takes it.
+  if (waitingHere.has(frag.rid) && opts.hash === undefined) return null;
   const href = opts.href ?? defaultHref();
   (opts.replaceUrl ?? defaultReplace)(withoutHash(href));
   const returns = opts.returnStorage === undefined ? defaultStorage() : (opts.returnStorage ?? memoryStorage());
@@ -1243,11 +1580,11 @@ export async function resumeReturnedPairing(opts: ResumeOptions = {}): Promise<R
   const socket = opts.socket ?? defaultSocket();
   const S = PrivateKey.fromHex(p.s);
 
-  type Got = { sealer: Sealer; wk: string; msg: Extract<PairMessage, { t: 'ready' }> };
+  type Got = { sealer: Sealer; wk: string; msg: Extract<PairMessage, { t: 'ready' }>; ws: SocketLike };
   // The fragment's sealed ready (bWalletX 5.2.61+) is PROVISIONAL (review 22 Nov 2026): anyone holding the link can
   // forge one with their own key. It is used only once the relay's wallet says hello with the same key, or a frame
   // from the relay opens under it. Without a fragment, hello and ready come from the relay alone.
-  let pending: Got | null = null;
+  let pending: Omit<Got, 'ws'> | null = null;
   if (frag.wk && frag.f) {
     const { key: aes } = await deriveSession(S, frag.wk, p.c);
     const sealer = new Sealer(aes, 'site');
@@ -1258,54 +1595,160 @@ export async function resumeReturnedPairing(opts: ResumeOptions = {}): Promise<R
     let sealer: Sealer | null = null;
     let wk = '';
     let over = false;
-    const ws = socket(relaySocketUrl(p.r, p.c, 'site', undefined, p.sc));
-    const end = (v: Got | null) => {
+    let tries = 0;
+    let ws: SocketLike | null = null;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    let opening: ReturnType<typeof setTimeout> | undefined;
+    const end = (v: Omit<Got, 'ws'> | null) => {
       if (over) return;
       over = true;
       clearTimeout(t);
-      ws.onclose = null;
-      ws.close();
-      resolve(v);
+      clearTimeout(again);
+      clearTimeout(opening);
+      if (v && ws) return resolve({ ...v, ws }); // the connection goes on: what is asked next goes straight away
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+      resolve(null);
     };
     const t = setTimeout(() => end(null), opts.waitMs ?? 30_000);
-    ws.onclose = () => end(null);
-    ws.onerror = null;
-    ws.onmessage = inOrder(async (ev: { data: unknown }) => {
-      let f: unknown;
+    const connect = () => {
+      if (over) return;
+      let s: SocketLike;
       try {
-        f = JSON.parse(String(ev.data));
+        s = socket(relaySocketUrl(p.r, p.c, 'site', undefined, p.sc));
       } catch {
-        return;
+        return end(null);
       }
-      if ((f as HelloFrame).t === 'hello' && typeof (f as HelloFrame).k === 'string' && !sealer) {
-        wk = (f as HelloFrame).k;
-        // The relay's wallet confirms the fragment: same key.
-        if (pending && pending.wk.toLowerCase() === wk.toLowerCase()) return end(pending);
-        pending = null; // a different key: the fragment was not from the relay's wallet
-        sealer = new Sealer((await deriveSession(S, wk, p.c)).key, 'site');
-        return;
-      }
-      if (!isSealed(f)) return;
-      if (pending && (await pending.sealer.open(f))) return end(pending); // a relay frame under the fragment's key
-      if (!sealer) return;
-      const msg = await sealer.open(f);
-      // Over the relay: never a sign-in signature (CTO 22 Nov 2026), only "paired".
-      if (msg?.t === 'ready') end({ sealer, wk, msg: { ...msg, login: undefined } });
-    });
+      ws = s;
+      const gone = () => {
+        clearTimeout(opening);
+        if (over || ws !== s) return;
+        ws = null;
+        // A phone that has just come back may not have its network yet.
+        again = setTimeout(connect, reopenIn(tries++) / 2);
+      };
+      opening = setTimeout(() => {
+        s.onopen = s.onclose = null;
+        s.close();
+        gone();
+      }, OPEN_MS);
+      s.onopen = () => clearTimeout(opening);
+      s.onclose = gone;
+      s.onerror = null;
+      s.onmessage = inOrder(async (ev: { data: unknown }) => {
+        if (over || ws !== s) return;
+        let f: unknown;
+        try {
+          f = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if ((f as HelloFrame).t === 'hello' && typeof (f as HelloFrame).k === 'string' && !sealer) {
+          wk = (f as HelloFrame).k;
+          // The relay's wallet confirms the fragment: same key.
+          if (pending && pending.wk.toLowerCase() === wk.toLowerCase()) return end(pending);
+          pending = null; // a different key: the fragment was not from the relay's wallet
+          sealer = new Sealer((await deriveSession(S, wk, p.c)).key, 'site');
+          return;
+        }
+        if (!isSealed(f)) return;
+        if (pending && (await pending.sealer.open(f))) return end(pending); // a relay frame under the fragment's key
+        if (!sealer) return;
+        const msg = await sealer.open(f);
+        // Over the relay: never a sign-in signature (CTO 22 Nov 2026), only "paired".
+        if (msg?.t === 'ready') end({ sealer, wk, msg: { ...msg, login: undefined } });
+      });
+    };
+    connect();
   });
-  if (!got) return null;
+  if (!got) return 'unfinished';
   // Taken only once confirmed, so a forged or unconfirmed fragment never stops the tab that started the pairing.
   const again = await readPending(returns, frag.rid);
-  if (!again || again.taken) return null;
+  if (!again || again.taken) {
+    got.ws.onclose = null;
+    got.ws.close();
+    return null;
+  }
   await dropPending(returns, frag.rid); // taken: the entry (it holds the site's pairing key) goes
   // (0.9.2) Wallet claim v2: only from the sealed ready's `nc` (the fragment's or the relay's), checked against our own.
   const v2 = await readySaysV2(got.msg, S, got.wk, p.c);
-  const stored: StoredPairing = { v: 1, c: p.c, r: p.r, s: p.s, k: got.wk, ...got.sealer.counters, pairedAt: Date.now(), sc: p.sc, ...(v2 && { wv: 2 as const }) };
-  await Promise.resolve(storage.setItem(key, JSON.stringify(stored))).catch(() => {});
-  const login = foldedFrom(got.msg.login, p.ln) ?? null;
-  const link = new Link(stored, got.sealer, storage, key, socket, opts.callTimeoutMs ?? 120_000, opts.onWake ?? onPageWake);
+  const stored: StoredPairing = { v: 1, c: p.c, r: p.r, s: p.s, k: got.wk, ...got.sealer.counters, pairedAt: Date.now(), sc: p.sc, sd: again.via ?? 'app', ...(v2 && { wv: 2 as const }) };
+  await store(storage, key, stored);
+  const folded = foldedFrom(got.msg.login, p.ln) ?? null;
+  const login = p.own ? null : folded;
+  const origin = new URL(p.ret).origin;
+  const proven = !!folded && !!p.own && (await provesKey(folded, origin, isoExpiry(p.e * 1000) ?? ''));
+  const link = new Link(stored, got.sealer, storage, key, socket, opts.callTimeoutMs ?? 120_000, opts.onWake ?? onPageWake, {
+    openPrompt: opts.openPrompt,
+    ...(proven && { identityKey: folded!.identityKey }),
+  });
+  if (got.ws.readyState === OPEN) link.adopt(got.ws);
   return { wallet: link.wallet(login ?? undefined), login, page: p.page && isAllowedReturn(p.page, new URL(href || p.page).origin) ? p.page : null };
 }
+
+export interface ResumeConnectOptions extends ResumeOptions {
+  /**
+   * Post the sign-in to your verify route (the same body as always: identityKey, nonce, signature). Called once, only when
+   * the wallet signed in with Connect. What it resolves with is `verified`. When it rejects, so does resumeConnect.
+   */
+  verify?: (signIn: FoldedSignIn) => Promise<unknown>;
+  /** The wallet returns to the site's root. Go on to the page the person started on, after `verify`. Default true. */
+  goBack?: boolean;
+  /** Tests: how to go to that page. */
+  navigate?: (url: string) => void;
+}
+export interface ResumedConnect {
+  /** Connected: ask it for whatever you need. */
+  wallet: PairedWallet;
+  identityKey: string | null;
+  /** The sign-in signed with Connect, or null when none was asked for. */
+  signIn: FoldedSignIn | null;
+  /** What `verify` resolved with. */
+  verified: unknown;
+  /** The page the person started on, or null when it's this one or isn't known. */
+  page: string | null;
+}
+
+/**
+ * Finish connecting when the person comes back from the wallet on the same phone. Call it on every page load, on every
+ * page that may be the site's root: `const back = await resumeConnect({ verify })`.
+ *
+ * The wallet comes back to the ROOT of the site, usually in a NEW tab, with `#bwx=ok&…`. This takes that off the address,
+ * finishes the pairing the other tab started, posts the sign-in, and goes on to the page they started on. Resolves null at
+ * once when there is nothing to resume, without touching the network. However often it is called, it runs once for each page
+ * load, and every call gets the same answer (so React's double effects are fine). Rejects with code RETURN_UNFINISHED when
+ * there was something to finish and the wallet couldn't be reached: ask the person to connect again.
+ *
+ * BwalletXProvider and <bwalletx-signin> do this by themselves.
+ */
+export async function resumeConnect(opts: ResumeConnectOptions = {}): Promise<ResumedConnect | null> {
+  if (!onePage.back) {
+    const frag = parseReturnFragment(opts.hash ?? defaultHash());
+    if (!frag || (waitingHere.has(frag.rid) && opts.hash === undefined)) return null;
+    onePage.back = takeReturn(opts);
+  }
+  const r = await onePage.back;
+  if (!r) return null;
+  if (r === 'unfinished') throw Object.assign(new Error('bWalletX couldn’t be reached to finish connecting. Connect again.'), { code: 'RETURN_UNFINISHED' });
+  // The sign-in can be used once, so it is posted once: by the first caller that says where.
+  if (r.login && opts.verify) onePage.verified ??= Promise.resolve(opts.verify(r.login));
+  const verified = await onePage.verified;
+  const here = pageOf(opts.href ?? defaultHref());
+  const page = r.page && r.page !== here ? r.page : null;
+  if (page && opts.goBack !== false)
+    // After whoever called has had the answer, and any sign-in is through.
+    setTimeout(() => {
+      void Promise.resolve(onePage.verified).then(
+        () => (opts.navigate ? opts.navigate(page) : typeof location !== 'undefined' && location.replace(page)),
+        () => {}, // it was refused: they stay here, where that is said
+      );
+    }, 0);
+  return { wallet: r.wallet, identityKey: r.wallet.identityKey ?? null, signIn: r.login, verified: verified ?? undefined, page };
+}
+/** Test hook: as on a fresh page. */
+export const _resetResume = () => void Object.assign(onePage, { hash: '', back: null, verified: null });
 
 /**
  * The wallet from a pairing stored by an earlier `pairBwalletX`, or null if there is none.
@@ -1319,7 +1762,7 @@ export async function restorePairing(opts: PairConnectionOptions = {}): Promise<
   const { key: aes } = await deriveSession(PrivateKey.fromHex(p.s), p.k, p.c);
   const sealer = new Sealer(aes, 'site');
   sealer.restore({ sent: p.sent, lastSeen: p.lastSeen });
-  return new Link(p, sealer, storage, key, opts.socket ?? defaultSocket(), opts.callTimeoutMs ?? 120_000, opts.onWake ?? onPageWake).wallet();
+  return new Link(p, sealer, storage, key, opts.socket ?? defaultSocket(), opts.callTimeoutMs ?? 120_000, opts.onWake ?? onPageWake, { openPrompt: opts.openPrompt }).wallet();
 }
 
 /** Delete the stored pairing without telling the wallet. */

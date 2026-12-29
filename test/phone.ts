@@ -1,4 +1,4 @@
-import { PrivateKey, ProtoWallet, Utils } from '@bsv/sdk';
+import { Hash, PrivateKey, ProtoWallet, Utils } from '@bsv/sdk';
 import {
   Sealer,
   claimDigest,
@@ -13,6 +13,12 @@ import {
   type SealedFrame,
 } from '../src/protocol';
 import type { SocketFactory, SocketLike } from '../src/pair';
+
+/** walletClaimFor (protocol.ts), at once: the wallet's claim on the channel, made from what is in the QR. */
+const qrClaim = (channel: string, sitePub: string) =>
+  Utils.toBase64(Hash.sha256(Utils.toArray(`bwallet-pair-wallet-claim-v1|${channel}|${sitePub}`, 'utf8')))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const digest = (claim: string) => Utils.toHex(Hash.sha256(Utils.toArray(claim, 'utf8')));
 
 export interface FakePhoneOptions {
   /** Derive the session first, then send hello and the sealed ready in the same tick (worst case for the site). */
@@ -152,7 +158,8 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       ws.send(JSON.stringify(await state.sealer.seal(res)));
     };
   };
-  state.ws = socket(relaySocketUrl(l.r, l.c, 'wallet'));
+  // The relay lets a wallet in only with the claim the QR gives it; a newer wallet names its session's claim too.
+  state.ws = socket(relaySocketUrl(l.r, l.c, 'wallet', undefined, qrClaim(l.c, l.k), opts.v2 ? digest(state.sessionClaim) : undefined));
   serve(state.ws);
   return state;
 }

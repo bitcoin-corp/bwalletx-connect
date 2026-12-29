@@ -1,6 +1,6 @@
 import type { WalletInterface, WalletProtocol } from '@bsv/sdk';
 import { discoverBwalletX, DEFAULT_DISCOVER_MS } from './discover.js';
-import { pairBwalletX, restorePairing, type PairingOptions } from './pair.js';
+import { pairBwalletX, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
 import { loginMessageFor } from './protocol.js';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
 
@@ -93,9 +93,17 @@ export interface SignInResult {
   wallet: WalletInterface;
 }
 
+type OpenOptions = Pick<SignInOptions, 'wallet' | 'pairing' | 'reusePairing' | 'discoverMs' | 'onStatus'>;
+
 /** Find a wallet: extension or in-app browser first, then a stored pairing, then a new pairing. */
-export async function connectBwalletX(
-  opts: Pick<SignInOptions, 'wallet' | 'pairing' | 'reusePairing' | 'discoverMs' | 'onStatus'> = {},
+export function connectBwalletX(opts: OpenOptions = {}): Promise<{ wallet: WalletInterface; method: SignInMethod }> {
+  return openWallet(opts);
+}
+
+/** `login`: the sign-in to fold into a new pairing, asked for only when it comes to that. */
+async function openWallet(
+  opts: OpenOptions,
+  login?: () => Promise<PairingOptions['login']>,
 ): Promise<{ wallet: WalletInterface; method: SignInMethod }> {
   const status = (s: SignInStatus) => {
     try {
@@ -114,7 +122,11 @@ export async function connectBwalletX(
     status('opening');
     return { wallet: found.wallet, method: found.method };
   }
-  if (opts.reusePairing !== false) {
+  // Same phone: the sign-in goes with Connect, on one card, and the wallet comes back. Through a stored pairing it would
+  // wait in an app that is in the background.
+  let folded = opts.pairing?.login;
+  if (!folded && login && opts.pairing?.returnTo) folded = await login();
+  if (opts.reusePairing !== false && !(folded && opts.pairing?.returnTo)) {
     const restored = await restorePairing(opts.pairing ?? {});
     if (restored) {
       status('opening');
@@ -125,7 +137,8 @@ export async function connectBwalletX(
     throw Object.assign(new Error('bWalletX was not found in this browser'), { code: 'NOT_FOUND' });
   }
   status('pairing');
-  return { wallet: await pairBwalletX(opts.pairing), method: 'pairing' };
+  folded ??= await login?.();
+  return { wallet: await pairBwalletX(folded ? { ...opts.pairing, login: folded } : opts.pairing), method: 'pairing' };
 }
 
 /**
@@ -162,7 +175,19 @@ export function challengeWantsIdentityKey(e: unknown): boolean {
  *      into one approval. With `identityKey` (already connected) only createSignature is asked for.
  */
 export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInResult> {
-  const { wallet, method } = await connectBwalletX(opts);
+  let early: Challenge | null = null;
+  const fold = async () => {
+    const origin = opts.pairing?.origin ?? (typeof location !== 'undefined' ? location.origin : '');
+    if (opts.challengeNeedsIdentityKey || !origin) return undefined;
+    // A server that wants the key first, or doesn't answer now: the usual order, below.
+    early ??= await opts.challenge(opts.identityKey).catch(() => null);
+    return foldableLogin(early, origin);
+  };
+  const { wallet, method } = await openWallet(opts, fold);
+  const signedIn = (wallet as Partial<PairedWallet>).signedIn;
+  const asked = early as Challenge | null;
+  if (signedIn && asked && signedIn.nonce === asked.keyID)
+    return { identityKey: signedIn.identityKey, signature: signedIn.signature, nonce: asked.nonce, method, wallet };
   if (method !== 'pairing' && !opts.skipWaitForAuthentication) await waitIfLocked(wallet);
   const status = () => {
     try {
@@ -193,7 +218,7 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
   // One sheet: the challenge comes first (no wallet call), then the key and the signature are asked for together.
   let c: Challenge;
   try {
-    c = await atStage('challenge', () => opts.challenge(opts.identityKey));
+    c = asked ?? (await atStage('challenge', () => opts.challenge(opts.identityKey)));
   } catch (e) {
     if (!opts.identityKey && challengeWantsIdentityKey(e)) return keyFirst();
     throw e;

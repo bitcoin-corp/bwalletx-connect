@@ -15,3 +15,20 @@ export function isTouchDevice(env: { navigator?: Navigator; matchMedia?: (q: str
     return false;
   }
 }
+
+/** The person has to connect from the page itself: a phone only opens the wallet app from there. */
+export const TOP_PAGE_NEEDED = 'TOP_PAGE_NEEDED';
+export const topPageError = () =>
+  Object.assign(
+    new Error('This page is inside a frame, and a phone only opens bWalletX from the page itself. Start connecting in the top page (window.top), not in a frame.'),
+    { name: 'TopPageNeededError', code: TOP_PAGE_NEEDED },
+  );
+/** On a phone or tablet, inside another page. A frame that belongs to the wallet itself never gets as far as pairing. */
+export function framedOnTouch(): boolean {
+  if (typeof window === 'undefined' || !isTouchDevice()) return false;
+  try {
+    return window.parent !== window;
+  } catch {
+    return true;
+  }
+}
