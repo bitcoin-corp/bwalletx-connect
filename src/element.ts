@@ -79,6 +79,7 @@ import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
+import { AfterReturn, readAgain } from './after-return.js';
 import { hasReturnFragment, leavePairing, notePairing, onAnotherWallet, onPageWake, resumeConnect } from './pair.js';
 import {
   metanetOffered, metanetOption, rememberKnownIdentityKey, silentAttemptUsed, METANET_LABEL, METANET_NOTE, METANET_REMEMBERED_NOTE,
@@ -343,6 +344,9 @@ function createClass(): CustomElementConstructor {
     #elsewhere = false;
     /** Signed in with a wallet in this browser, not over a pairing. */
     #byOther = false;
+    /** Who was shown here last. */
+    #shown: string | null = null;
+    #after = new AfterReturn();
 
     /**
      * (0.9.0) The page has `#bwx=ok&rid=…`: bWalletX returned here after Connect (on a phone, often in a new tab).
@@ -373,15 +377,17 @@ function createClass(): CustomElementConstructor {
      * (0.9.0) The page is back (another tab, or the wallet, may have signed in meanwhile): re-read session-url once,
      * quietly, when signed out and nothing is in flight. No wallet call, no "restoring" flicker.
      */
-    async #recheck() {
+    async #recheck(): Promise<boolean> {
       const url = this.#attr('session-url');
-      if (!url || this.#elsewhere || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return;
+      if (!url || this.#elsewhere || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return this.#phase === 'signed-in';
       try {
         const r = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' } });
         const j = (await r.json().catch(() => ({}))) as { identityKey?: string | null; handle?: string | null; paymail?: string | null };
-        if (j.identityKey && !this.#busy && (this.#phase as SigninState) !== 'signed-in') this.#signedIn({ identityKey: j.identityKey, handle: j.handle ?? null, paymail: j.paymail ?? null });
+        if (!j.identityKey || !(await this.#after.accepts(j.identityKey)) || this.#busy || (this.#phase as SigninState) === 'signed-in') return false;
+        this.#signedIn({ identityKey: j.identityKey, handle: j.handle ?? null, paymail: j.paymail ?? null });
+        return true;
       } catch {
-        /* offline: try again next time */
+        return false; // offline: try again next time
       }
     }
     attributeChangedCallback() { if (this.isConnected) this.#render(); }
@@ -441,6 +447,8 @@ function createClass(): CustomElementConstructor {
     #signedIn(a: SigninAccount, byOther = false) {
       this.#account = a;
       this.#byOther = byOther;
+      this.#shown = a.identityKey;
+      this.#after.end();
       this.#elsewhere = false;
       void notePairing();
       this.#error = '';
@@ -697,6 +705,8 @@ function createClass(): CustomElementConstructor {
       if (this.#remember) forgetWalletChoice();
       this.#signedType = null;
       this.#account = null;
+      this.#shown = null;
+      this.#after.end();
       this.#set('signed-out');
       this.#emit('bwalletx-signed-out');
       this.button?.focus();
@@ -916,6 +926,7 @@ function createClass(): CustomElementConstructor {
       const live = () => run === this.#run;
       this.#notFound = false;
       this.#busy = true;
+      this.#after.start();
       this.#viaMetanet = mode === 'metanet';
       this.#pendingLabel = mode === 'metanet' ? PENDING_LABEL_OTHER : PENDING_LABEL;
       if (own) this.#set('pending');
@@ -1009,7 +1020,9 @@ function createClass(): CustomElementConstructor {
         // 0.9.0: bWalletX returned to a NEW tab, which finished the sign-in: this tab just picks up the session.
         if ((error as { code?: string })?.code === 'RETURNED_IN_ANOTHER_TAB') {
           if (own) this.#phase = prev;
-          queueMicrotask(() => void this.#recheck());
+          this.#elsewhere = false;
+          const waits = this.#after.begin(this.#shown);
+          void readAgain(() => this.#recheck(), () => this.isConnected && waits());
           return;
         }
         const outcome = outcomeOf(error);

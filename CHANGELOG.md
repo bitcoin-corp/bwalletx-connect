@@ -22,7 +22,16 @@
   Otherwise its calls fail with code `ANOTHER_WALLET`, the provider and `<bwalletx-signin>` go to signed out in that tab,
   and its Disconnect ends only its own pairing.
 - Disconnect ends the pairing of the page it is done on, also one that is still being finished.
+- When a sign-in is finished in another tab, the first tab drops the account and the wallet it had. It reads the session until
+  that shows the new sign-in, and shows signed out if it never does.
+- A verify route that answers `{ ok: false }` has said no: the sign-in fails, as with a 401.
 - A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
+
+**When you upgrade a site that draws its own button**
+
+- Treat code `ANOTHER_WALLET` as disconnected: drop the wallet object and show signed out.
+- On Disconnect call `wallet.forget()` alone, not `clearPairing()` as well: `forget()` removes only this tab's own pairing.
+- Set `configureConnect({ openPrompt: false })` if you draw your own "Open bWalletX" bar.
 
 ## 0.9.8 (29 Dec 2026)
 

@@ -466,6 +466,63 @@ describe('what the wallet can say, it says with Connect', () => {
     expect(phone.requests).toEqual(['createSignature']);
     expect(JSON.parse(storage.getItem('bwalletx.connect.pairing.v1') as string).id).toBe(root.toPublicKey().toString());
   });
+  /** A pairing, and what is kept about whose wallet it is. */
+  const pairedAs = (root: PrivateKey) => {
+    const relay = new FakeRelay(ORIGIN);
+    const { storage } = memory();
+    return { pairing: { origin: ORIGIN, storage, socket: relay.socket, onCode: () => {}, onLink: (l: string) => void fakePhone(l, relay.socket, root, { v2: true }) }, kept: () => (JSON.parse(storage.getItem('bwalletx.connect.pairing.v1') as string) as { id?: string }).id };
+  };
+  const NO = [['throws', () => { throw Object.assign(new Error('no'), { status: 401 }); }], ['answers { ok: false }', () => ({ ok: false })], ['takes anything', () => ({ ok: true })]] as const;
+  for (const [how, no] of NO)
+    it(`another account than the remembered one is connected, and the site ${how}: signed in as the one that signed, and the pairing is kept as theirs`, async () => {
+      const store = memoryStore({ quiet: true });
+      const root = PrivateKey.fromRandom();
+      const { pairing, kept } = pairedAs(root);
+      const r = await signInAndVerify({
+        discoverMs: 10, pairing, identityKeyHint: PrivateKey.fromRandom().toPublicKey().toString(),
+        challenge: (identityKey) => createChallenge({ origin: ORIGIN, identityKey, store }),
+        verify: async (x) => ((await verifySignIn({ origin: ORIGIN, store, ...x }).catch(() => null)) ? { ok: true } : no()),
+      });
+      expect(r.result.identityKey).toBe(root.toPublicKey().toString());
+      expect(kept()).toBe(r.result.identityKey);
+    });
+  it('the site says no with { ok: false }: that is a failed sign-in', async () => {
+    const store = memoryStore({ quiet: true });
+    const { pairing } = pairedAs(PrivateKey.fromRandom());
+    await expect(signInAndVerify({ discoverMs: 10, pairing, challenge: (identityKey) => createChallenge({ origin: ORIGIN, identityKey, store }), verify: async () => ({ ok: false }) })).rejects.toMatchObject({ status: 401, stage: 'verify' });
+  });
+  it('…also when the wallet comes back in a new tab', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    await expect(resumeConnect({ ...back(s), goBack: false, verify: async () => ({ ok: false }) })).rejects.toMatchObject({ status: 401 });
+  });
+  it('a site that says who it is wrongly told: a key that didn’t sign is never kept as the wallet’s', async () => {
+    const store = memoryStore({ quiet: true });
+    const { pairing, kept } = pairedAs(PrivateKey.fromRandom());
+    await signInAndVerify({ discoverMs: 10, pairing, identityKey: PrivateKey.fromRandom().toPublicKey().toString(), challenge: (identityKey) => createChallenge({ origin: ORIGIN, identityKey, store }), verify: async () => ({}) });
+    expect(kept()).toBeUndefined();
+  });
+
+  it('the signature that came with the pairing is for another challenge than the one at hand: that pair is never posted', async () => {
+    const store = memoryStore({ quiet: true });
+    const relay = new FakeRelay(ORIGIN);
+    const root = PrivateKey.fromRandom();
+    let hash = '';
+    let phone!: ReturnType<typeof fakePhone>;
+    // A site that keeps one object for its challenge, and asked for another one meanwhile.
+    const kept = {} as Awaited<ReturnType<typeof createChallenge>>;
+    const challenge = async (identityKey?: string) => Object.assign(kept, await createChallenge({ origin: ORIGIN, identityKey, store }));
+    const r = await signInAndVerify({
+      challenge, discoverMs: 10, verify: async (x) => ({ ok: !!(await verifySignIn({ origin: ORIGIN, store, ...x })) }),
+      pairing: {
+        origin: ORIGIN, returnTo: PAGE, storage: memory().storage, returnStorage: memory().storage, socket: relay.socket, onCode: () => {}, replaceUrl: () => {}, readHash: () => hash,
+        onWake: (fn) => { const t = setInterval(() => phone?.returnTo && ((hash = phone.returnTo.slice(phone.returnTo.indexOf('#'))), fn()), 20); return () => clearInterval(t); },
+        onLink: (l) => { void challenge().then(() => (phone = fakePhone(l, relay.socket, root, { fold: true, v2: true }))); },
+      },
+    });
+    expect(r.verified.ok).toBe(true);
+    expect(phone.requests).toContain('createSignature');
+  });
   it('a server that wants the key first: the old order', async () => {
     const relay = new FakeRelay(ORIGIN);
     const store = memoryStore({ quiet: true });

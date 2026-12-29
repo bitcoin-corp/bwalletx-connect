@@ -1,6 +1,6 @@
-import type { WalletInterface, WalletProtocol } from '@bsv/sdk';
+import { ProtoWallet, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import { discoverBwalletX, DEFAULT_DISCOVER_MS } from './discover.js';
-import { pairBwalletX, provedIdentity, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
+import { accepted, pairBwalletX, provedIdentity, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
 import { loginMessageFor } from './protocol.js';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
 
@@ -187,7 +187,7 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
   const signedIn = (wallet as Partial<PairedWallet>).signedIn;
   const asked = early as Challenge | null;
   if (signedIn && asked && signedIn.nonce === asked.keyID)
-    return { identityKey: signedIn.identityKey, signature: signedIn.signature, nonce: asked.nonce, method, wallet };
+    return over(asked, { identityKey: signedIn.identityKey, signature: signedIn.signature, nonce: asked.nonce, method, wallet });
   if (method !== 'pairing' && !opts.skipWaitForAuthentication) await waitIfLocked(wallet);
   const status = () => {
     try {
@@ -210,7 +210,7 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
     status();
     const c = await atStage('challenge', () => opts.challenge(identityKey));
     const { signature } = await atStage('signature', () => sign(c));
-    return { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet };
+    return over(c, { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet });
   };
 
   if (opts.challengeNeedsIdentityKey && !opts.identityKey) return keyFirst();
@@ -231,7 +231,7 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
       : atStage('identity', () => wallet.getPublicKey({ identityKey: true })),
     atStage('signature', () => sign(c)),
   ]);
-  return { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet };
+  return over(c, { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet });
 }
 
 export interface SignInAndVerifyOptions extends SignInOptions {
@@ -245,21 +245,46 @@ export interface SignInAndVerifyOptions extends SignInOptions {
   identityKeyHint?: string;
 }
 
-/** The server accepted a signature this wallet made, so its pairing is known to be this identity's. */
-const proved = <T extends { result: SignInResult }>(x: T): T => (provedIdentity(x.result.wallet, x.result.identityKey), x);
+/** What each result was signed over. */
+const signedOver = new WeakMap<SignInResult, Challenge>();
+const over = (c: Challenge, r: SignInResult): SignInResult => (signedOver.set(r, { ...c }), r);
+/** Did this key really make that signature? Checked here as the server does, because a site may say no in its own way. */
+async function reallySigned(r: SignInResult): Promise<boolean> {
+  const c = signedOver.get(r);
+  if (!c) return false;
+  try {
+    const { valid } = await new ProtoWallet('anyone').verifySignature({
+      protocolID: c.protocolID ?? LOGIN_PROTOCOL,
+      keyID: c.keyID,
+      counterparty: r.identityKey,
+      data: Utils.toArray(c.message, 'utf8'),
+      signature: r.signature,
+    });
+    return !!valid;
+  } catch {
+    return false;
+  }
+}
 
-/** signInWithBwalletX + your verify route, with the identity-hint fallback. */
+/** signInWithBwalletX + your verify route, with the identity-hint fallback. A route that answers `{ ok: false }` said no. */
 export async function signInAndVerify(opts: SignInAndVerifyOptions): Promise<{ result: SignInResult; verified: Record<string, unknown> }> {
   const hinted = !opts.identityKey && !!opts.identityKeyHint;
+  const check = async (result: SignInResult) => {
+    const verified = await atStage('verify', async () => accepted(await opts.verify(result)));
+    // ⚠ Whose wallet a pairing is with is only taken from a signature that was checked here.
+    if (await reallySigned(result)) provedIdentity(result.wallet, result.identityKey);
+    return { result, verified };
+  };
   const r = await signInWithBwalletX({ ...opts, identityKey: opts.identityKey ?? opts.identityKeyHint });
-  try {
-    return proved({ result: r, verified: await atStage('verify', () => opts.verify(r)) });
-  } catch (e) {
-    const status = (e as { status?: number })?.status;
-    if (!hinted || status !== 401) throw e;
-    const again = await signInWithBwalletX({ ...opts, wallet: r.wallet, identityKey: undefined, skipWaitForAuthentication: true });
-    return proved({ result: again, verified: await atStage('verify', () => opts.verify(again)) });
+  // The key was only remembered, and it isn't the one that signed: another account is active in the wallet now.
+  if (!hinted || (await reallySigned(r))) {
+    try {
+      return await check(r);
+    } catch (e) {
+      if (!hinted || (e as { status?: number })?.status !== 401) throw e;
+    }
   }
+  return check(await signInWithBwalletX({ ...opts, wallet: r.wallet, identityKey: undefined, skipWaitForAuthentication: true }));
 }
 
 /** Where a sign-in failed: the wallet's identity prompt, the site's challenge endpoint, or the wallet's signature. */

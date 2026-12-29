@@ -499,6 +499,13 @@ function foldedFrom(login: ReadyLogin | undefined, nonce: string | undefined): F
   return { identityKey: login.k.toLowerCase(), signature: Utils.toArray(login.sig, 'hex'), nonce };
 }
 
+/** What a site's verify route answered. ⚠ Some say no with `{ ok: false }` instead of an error: that is a no as well. */
+export function accepted<T>(answer: T): T {
+  const a = answer as { ok?: unknown; error?: unknown } | null | undefined;
+  if (a && typeof a === 'object' && a.ok === false) throw Object.assign(new Error(typeof a.error === 'string' ? a.error : 'The site didn’t accept this sign-in.'), { status: 401 });
+  return answer;
+}
+
 /** Did this identity key sign our own nonce for this page? Only then is it taken for the wallet's without asking again. */
 async function provesKey(f: FoldedSignIn, origin: string, expires: string): Promise<boolean> {
   try {
@@ -1877,7 +1884,7 @@ export async function resumeConnect(opts: ResumeConnectOptions = {}): Promise<Re
   if (!r || out()) return null;
   if (r === 'unfinished') throw Object.assign(new Error('bWalletX couldn’t be reached to finish connecting. Connect again.'), { code: 'RETURN_UNFINISHED' });
   // The sign-in can be used once, so it is posted once: by the first caller that says where.
-  if (r.login && opts.verify) onePage.verified ??= Promise.resolve(opts.verify(r.login));
+  if (r.login && opts.verify) onePage.verified ??= Promise.resolve(opts.verify(r.login)).then(accepted);
   const verified = await onePage.verified;
   if (out()) return null;
   const here = pageOf(opts.href ?? defaultHref());
@@ -1915,6 +1922,11 @@ async function storedHere(): Promise<StoredPairing | null> {
   } catch {
     return null;
   }
+}
+/** The pairing that is stored now, and whose wallet it is when that is known. */
+export async function storedPairing(): Promise<{ channel: string; id?: string } | null> {
+  const p = await storedHere();
+  return p && { channel: p.c, id: p.id };
 }
 /** The page shows somebody as signed in, from the site's session: with the pairing that is stored now, if there is one. */
 export async function notePairing(): Promise<void> {

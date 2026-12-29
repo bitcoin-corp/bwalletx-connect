@@ -314,8 +314,9 @@ then goes to the page they started on (`goBack: false` to stay). With nothing to
 doesn't touch the network. It runs once for each page load however often it is called, and every call gets the same answer.
 It rejects with code `RETURN_UNFINISHED` when the wallet couldn't be reached: ask the person to connect again.
 
-The first tab's own `connect` then ends with code `RETURNED_IN_ANOTHER_TAB`. Read your session again there; it isn't an
-error to show.
+The first tab's own `connect` then ends with code `RETURNED_IN_ANOTHER_TAB`, which isn't an error to show. Drop the wallet
+and the account you had there, and read your session again. For a moment it can still say who was there before: read it a few
+times until it changes, and show signed out if it doesn't. The provider and `<bwalletx-signin>` do this.
 
 ### "Open bWalletX" while a request waits
 
@@ -492,8 +493,10 @@ happened: check before you ask for a payment again. It is never sent twice for y
 
 When another wallet is connected in another tab, this tab doesn't change to it: its calls fail with code `ANOTHER_WALLET`,
 and the provider and `<bwalletx-signin>` go to signed out here. The site's session belongs to the newer sign-in by then. If
-you draw your own button, treat that code as signed out and ask the person to connect again. The same wallet, connected
-again elsewhere, simply goes on working.
+you draw your own button, treat that code as disconnected: drop the wallet object, show signed out, and ask the person to
+connect again. A tab goes on working only when the newer pairing is known at once to be with the same wallet, as it is when
+the wallet signs in as part of Connect on the same phone. The same wallet paired again with a QR code signs the older tab
+out, because whose wallet it is isn't known at that moment.
 
 One limit: an answer that reaches a tab the phone has put to sleep, and then closes before it wakes, is lost. A payment
 approved in that moment is reported as `NO_ANSWER_MAYBE_SENT`, never as failed.
