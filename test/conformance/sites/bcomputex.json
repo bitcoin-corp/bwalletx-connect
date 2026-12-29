@@ -1,0 +1,7 @@
+{
+  "url": "https://bcomputex.com/",
+  "connect": ".bwxc:not(.on)",
+  "connected": ".bwxc.on",
+  "disconnect": ".bwxc.on",
+  "ask": "import('/app.js').then((m) => m.needWallet()).then(({ wallet }) => wallet.getPublicKey({ protocolID: [2, 'conformance'], keyID: '1', counterparty: 'self' }))"
+}
