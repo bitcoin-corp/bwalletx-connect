@@ -70,7 +70,7 @@ import { bindPrewarm, discoverBwalletX, DEFAULT_DISCOVER_MS, RDNS_EXTENSION, RDN
 import { brc100Option, discoverWallets, type WalletOption } from './wallets.js';
 import {
   attemptFor, forgetWalletChoice, hasBwalletX, isExplicitPick, matchRemembered, needsBwalletX, otherDetected, outcomeOf,
-  rememberWalletChoice, rememberedWalletChoice, substrateOf, tapGoesElsewhere, walletTypeOf, BWALLETX_TYPE, type AttemptOutcome, type ChoiceReason,
+  rememberSignedWith, rememberWalletChoice, rememberedWalletChoice, substrateOf, tapGoesElsewhere, walletTypeOf, BWALLETX_TYPE, type AttemptOutcome, type ChoiceReason,
 } from './choice.js';
 import { chooseWallet, pairingModal } from './modal.js';
 import { signInAndVerify, type Challenge } from './signin.js';
@@ -858,6 +858,7 @@ function createClass(): CustomElementConstructor {
       this.#signedType = walletTypeOf(option);
       if (this.#remember && isExplicitPick(option, reason)) rememberWalletChoice(option);
       if (this.#remember) rememberKnownIdentityKey(identityKey);
+      if (this.#remember && identityKey) rememberSignedWith(option, identityKey);
     }
 
     #attempt(option: WalletOption | null, outcome: AttemptOutcome, started: number) {
@@ -1019,7 +1020,12 @@ function createClass(): CustomElementConstructor {
       } catch (error) {
         // 0.9.0: bWalletX returned to a NEW tab, which finished the sign-in: this tab just picks up the session.
         if ((error as { code?: string })?.code === 'RETURNED_IN_ANOTHER_TAB') {
-          if (own) this.#phase = prev;
+          // ⚠ Whoever was here before isn't any more: gone before the session is read, not after.
+          const was = own && prev === 'signed-in';
+          if (own) this.#phase = 'signed-out';
+          this.#account = null;
+          this.#signedType = null;
+          if (was) this.#emit('bwalletx-signed-out');
           this.#elsewhere = false;
           const waits = this.#after.begin(this.#shown);
           void readAgain(() => this.#recheck(), () => this.isConnected && waits());

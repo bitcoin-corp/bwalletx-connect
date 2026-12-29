@@ -24,6 +24,9 @@
 - Disconnect ends the pairing of the page it is done on, also one that is still being finished.
 - When a sign-in is finished in another tab, the first tab drops the account and the wallet it had. It reads the session until
   that shows the new sign-in, and shows signed out if it never does.
+- The provider keeps the account it shows and the wallet that pays together: a wallet stays connected only for the account it
+  is connected as. On a later visit a remembered wallet is picked up without a tap only when that account signed in with it.
+  Somebody who signed in before this version taps once more.
 - A verify route that answers `{ ok: false }` has said no: the sign-in fails, as with a 401.
 - A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
 

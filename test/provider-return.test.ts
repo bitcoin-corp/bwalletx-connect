@@ -27,6 +27,7 @@ let posts: string[];
 let verifying: Promise<void> | null;
 /** Who the site's session says is here, at each reading: the last one stays. */
 let session: (string | null)[];
+let reading: Promise<void> | null;
 READ_AGAIN_MS.splice(0, READ_AGAIN_MS.length, 10, 20, 30, 40, 50);
 const roots: { unmount(): void }[] = [];
 beforeEach(() => {
@@ -34,12 +35,13 @@ beforeEach(() => {
   localStorage.clear();
   relay = new FakeRelay(ORIGIN);
   posts = [];
-  verifying = null;
+  verifying = reading = null;
   session = [`02${'ab'.repeat(32)}`];
   vi.stubGlobal('WebSocket', function (url: string) { return relay.socket(url); });
   vi.stubGlobal('fetch', async (url: string) => {
     posts.push(url);
     if (url === '/verify' && verifying) await verifying;
+    if (url === '/session' && reading) await reading;
     if (url === '/challenge') return new Response(JSON.stringify(await createChallenge({ origin: location.origin, store: memoryStore({ quiet: true }) })), { headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify({ handle: 'ann', ...(url === '/session' && { identityKey: session.length > 1 ? session.shift() : session[0] }) }), { headers: { 'content-type': 'application/json' } });
   });
@@ -62,14 +64,20 @@ const page = (more: Partial<BwalletXProviderProps> = {}) => {
   return { seen, root };
 };
 /** The wallet has come back to this new tab. */
-const returned = async () => {
+const returned = async (fold = true) => {
   let phone!: ReturnType<typeof fakePhone>;
   const root = PrivateKey.fromRandom();
   void pairBwalletX({
-    origin: ORIGIN, returnTo: `${ORIGIN}/`, storage: null, socket: relay.socket, readHash: () => '', replaceUrl: () => {}, onCode: () => {},
+    origin: ORIGIN, returnTo: `${ORIGIN}/`, storage: null, socket: relay.socket, readHash: () => '', replaceUrl: () => {}, onCode: () => {}, ...(!fold && { onWake: () => () => {} }),
     login: { nonce: 'nonce-1234567890', expiresAt: Date.now() + 60_000 },
-    onLink: (l) => (phone = fakePhone(l, relay.socket, root, { fold: true, v2: true })),
+    onLink: (l) => (phone = fakePhone(l, relay.socket, root, { fold, v2: true, manual: !fold })),
   }).catch(() => {});
+  if (!fold) {
+    // The first tab is asleep: nothing on the way says whose wallet it is.
+    await until(() => phone?.sealer);
+    relay.kill([...relay.channels.keys()][0]!, 'site');
+    await phone.connect();
+  }
   await until(() => phone?.returnTo);
   location.hash = phone.returnTo!.split('#')[1]!;
   window.dispatchEvent(new Event('hashchange'));
@@ -250,12 +258,13 @@ describe('a sign-in started here, and finished in another tab', () => {
   const [A, B] = [key('a'), key('b')];
   const paidBy: string[] = [];
   beforeEach(() => void (paidBy.length = 0));
+  const hc = { id: 'hc', name: 'A', kind: 'handcash', isBwalletX: false, connect: async () => ({ wallet: null, payer: { pay: async () => (paidBy.push('A'), { txid: '00'.repeat(32) }) }, identityKey: A, optionId: 'hc', kind: 'handcash' }) };
   /** Connected as A with a wallet that isn't a pairing. Then bWalletX, whose answer goes to another tab. */
   const away = async (more: Partial<BwalletXProviderProps> = {}) => {
     const { seen } = page({
       sessionUrl: '/session', pairing: false, rememberChoice: false, ...more,
       extraWallets: [
-        { id: 'hc', name: 'A', kind: 'handcash', isBwalletX: false, connect: async () => ({ wallet: null, payer: { createAction: async () => (paidBy.push('A'), { txid: '00'.repeat(32) }) }, identityKey: A, optionId: 'hc', kind: 'handcash' }) },
+        hc,
         { id: 'bwalletx-pairing', name: 'bWalletX', kind: 'pairing', isBwalletX: true, connect: async () => { throw Object.assign(new Error('Signed in from another tab.'), { code: 'RETURNED_IN_ANOTHER_TAB' }); } },
       ] as never,
     });
@@ -266,6 +275,10 @@ describe('a sign-in started here, and finished in another tab', () => {
   };
   const pay = (seen: { now: BwalletXContextValue }) => (async () => seen.now.pay({ to: '1BoatSLRHtKNngkdXEeobR76b53LETtpyT', sats: 1000 }))();
 
+  /** While connecting here, `there` happens in another tab. */
+  const returns = (there: () => Promise<unknown>) =>
+    ({ extraWallets: [{ id: 'bwalletx-pairing', name: 'bWalletX', kind: 'pairing', isBwalletX: true, connect: async () => { await there(); throw Object.assign(new Error('x'), { code: 'RETURNED_IN_ANOTHER_TAB' }); } }] as never, sessionUrl: '/session', pairing: false });
+
   it('the new account is shown, and nothing is paid from the wallet that was here before', async () => {
     session = [A];
     const { seen, go } = await away();
@@ -275,6 +288,49 @@ describe('a sign-in started here, and finished in another tab', () => {
     expect(seen.now).toMatchObject({ signedIn: true, wallet: null, walletId: null });
     await expect(pay(seen)).rejects.toThrow('Connect a wallet first');
     expect(paidBy).toEqual([]);
+  });
+
+  it('a remembered wallet is only picked up again for the account that signed in with it', async () => {
+    const paid: string[] = [];
+    const announce = () => window.dispatchEvent(Object.assign(new Event('brc100:announceWallet'), { detail: { info: { rdns: 'io.yours', name: 'Yours' }, wallet: { createAction: async () => (paid.push('A'), { txid: '00'.repeat(32) }) } } }));
+    window.addEventListener('brc100:requestWallet', announce);
+    try {
+      localStorage.setItem('bwx:wallet', JSON.stringify({ type: 'io.yours', substrate: 'injected', v: 1 }));
+      localStorage.setItem('bwx:wallet-key', JSON.stringify({ type: 'io.yours', substrate: 'injected', key: A }));
+      session = [A];
+      const { seen } = page({ ...returns(async () => void (session = [B])), autoConnect: true, discoverMs: 10 });
+      await until(() => seen.now?.walletId === 'io.yours'); // theirs: picked up without asking
+      expect(seen.now.identityKey).toBe(A);
+      await seen.now.connect({ walletId: 'bwalletx-pairing' });
+      await until(() => seen.now.identityKey === B);
+      await wait(150);
+      expect(seen.now).toMatchObject({ identityKey: B, wallet: null, walletId: null });
+      await expect(pay(seen)).rejects.toThrow('Connect a wallet first');
+      // …nor when it isn't known who signed in with it.
+      localStorage.removeItem('bwx:wallet-key');
+      const later = page({ sessionUrl: '/session', autoConnect: true, discoverMs: 10 });
+      await until(() => later.seen.now?.identityKey === B);
+      await wait(150);
+      expect(later.seen.now.walletId).toBeNull();
+      expect(paid).toEqual([]);
+    } finally {
+      window.removeEventListener('brc100:requestWallet', announce);
+    }
+  });
+
+  it('a wallet of another kind is connected while the session is being read: the account stays the one that pays', async () => {
+    session = [B];
+    let read = () => {};
+    reading = new Promise((r) => (read = r));
+    const { seen } = page({ ...returns(async () => {}), extraWallets: [hc] as never });
+    await until(() => seen.now?.status === 'restoring');
+    await seen.now.connect({ walletId: 'hc' });
+    await until(() => seen.now.walletId === 'hc');
+    read();
+    await wait(50);
+    expect(seen.now).toMatchObject({ status: 'connected', identityKey: A, walletId: 'hc' });
+    await pay(seen).catch(() => {});
+    expect(new Set(paidBy)).toEqual(new Set(['A']));
   });
 
   it('…without a session to read, nobody is shown any more', async () => {
@@ -314,10 +370,6 @@ describe('a sign-in started here, and finished in another tab', () => {
     await until(() => seen.now.identityKey === B);
   });
 
-  /** While connecting here, `there` happens in another tab. */
-  const returns = (there: () => Promise<unknown>) =>
-    ({ extraWallets: [{ id: 'bwalletx-pairing', name: 'bWalletX', kind: 'pairing', isBwalletX: true, connect: async () => { await there(); throw Object.assign(new Error('x'), { code: 'RETURNED_IN_ANOTHER_TAB' }); } }] as never, sessionUrl: '/session', pairing: false });
-
   it('the same account signed in again: shown, because the new pairing says that it is theirs', async () => {
     const root = PrivateKey.fromRandom();
     const same = root.toPublicKey().toString();
@@ -352,6 +404,29 @@ describe('a sign-in started here, and finished in another tab', () => {
     expect(seen.now.identityKey).toBe(B);
   });
 
+  it('the wallet comes back here, and the session was read before its sign-in: the wallet’s own account stays', async () => {
+    const { key: own } = await returned();
+    session = [A];
+    let read = () => {};
+    reading = new Promise((r) => (read = r));
+    const { seen } = page({ sessionUrl: '/session' });
+    await until(() => seen.now?.signedIn);
+    read();
+    await wait(50);
+    expect(seen.now).toMatchObject({ status: 'connected', identityKey: own });
+    expect(seen.now.wallet).toBeTruthy();
+  });
+
+  it('…an older wallet, that doesn’t say whose it is: never shown as the account from before', async () => {
+    await returned(false);
+    session = [A];
+    verifying = null;
+    const { seen } = page({ sessionUrl: '/session' });
+    await until(() => seen.now?.wallet);
+    await wait(50);
+    expect(seen.now).toMatchObject({ status: 'connected', identityKey: null, signedIn: false });
+  });
+
   it('a wallet that was only connected isn’t kept beside another account from the session', async () => {
     session = [null];
     const { seen } = await away();
@@ -371,6 +446,20 @@ describe('<bwalletx-signin>', () => {
     for (const [k, v] of Object.entries({ 'verify-url': '/verify', 'challenge-url': '/challenge', 'logout-url': '/logout', 'lookup-url': 'off', ...attrs })) el.setAttribute(k, v);
     document.body.append(el);
     return el;
+  };
+
+  /** Connecting goes on in the app. What this returns: the wallet has come back, to another tab. */
+  const away = async (_el: HTMLElement, go: () => void) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1');
+    go();
+    await until(() => document.querySelector('[data-way="app"]') ?? document.querySelector('.bwx-ov a.bwx-primary'));
+    (document.querySelector('[data-way="app"]') as HTMLElement | null)?.click();
+    await until(() => document.querySelector('.bwx-ov a.bwx-primary'));
+    await wait(20);
+    return () => {
+      for (const k of Object.keys(localStorage)) if (k.startsWith('bwalletx.connect.return.')) localStorage.removeItem(k);
+      window.dispatchEvent(new Event('pageshow'));
+    };
   };
 
   it('Disconnect after the wallet came back: nothing is left to restore, and the wallet is told', async () => {
@@ -407,6 +496,23 @@ describe('<bwalletx-signin>', () => {
     expect([el.state, told, posts.slice(sent)]).toEqual(['signed-out', 1, []]);
     expect(second.requests).toHaveLength(asked);
     expect(stored()).toEqual(newer);
+  });
+
+  it('signed in as one account, and another one finishes signing in in another tab: the first is gone at once', async () => {
+    const [A, B] = [`02${'a'.repeat(64)}`, `02${'b'.repeat(64)}`];
+    session = [A];
+    const el = element({ 'session-url': '/session', 'discover-ms': '10' }) as ReturnType<typeof element> & { switchToBwalletX(): Promise<void>; account: { identityKey: string } | null };
+    await until(() => el.state === 'signed-in');
+    const seen: string[] = [];
+    el.addEventListener('bwalletx-signed-out', () => seen.push(`out ${el.account?.identityKey ?? 'nobody'}`));
+    const gone = await away(el, () => void el.switchToBwalletX());
+    session = [A, A, B];
+    gone();
+    await until(() => seen.length > 0);
+    for (; el.state !== 'signed-in'; await wait(2)) if (el.account) seen.push(el.account.identityKey);
+    expect(seen).toEqual(['out nobody']);
+    expect(el.account!.identityKey).toBe(B);
+    vi.restoreAllMocks();
   });
 
   it('…and after connecting here again, finished in another tab, they are signed in here too', async () => {

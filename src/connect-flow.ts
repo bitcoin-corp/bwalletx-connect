@@ -10,7 +10,7 @@ import {
   isKnownIdentityKey, metanetOffered, metanetOption, rememberKnownIdentityKey, trySilentMetanet, METANET_OPTION_ID, type MetanetOptions,
 } from './metanet.js';
 import {
-  attemptFor, decideWallet, isExplicitPick, outcomeOf, rememberWalletChoice, reportAttempt, substrateOf, walletTypeOf,
+  attemptFor, decideWallet, isExplicitPick, outcomeOf, rememberSignedWith, rememberWalletChoice, reportAttempt, substrateOf, walletTypeOf,
   type AttemptHook, type ChoiceReason, type RememberedWallet,
 } from './choice.js';
 
@@ -164,7 +164,10 @@ async function finish(o: ConnectFlowOptions, choice: WalletOption, reason: Choic
   if (o.remember && isExplicitPick(choice, reason)) rememberWalletChoice(choice);
   // 0.7.0: the identity keys known on this origin (public keys), for Metanet's known-key-only silent attempt. ONLY a
   // key that proved itself to the site's verify route: a plain connect (no sign-in) proves nothing about the person.
-  if (o.remember && signedIn) rememberKnownIdentityKey(identityKey);
+  if (o.remember && signedIn) {
+    rememberKnownIdentityKey(identityKey);
+    rememberSignedWith(choice, identityKey);
+  }
   reportAttempt(o.onAttempt, attemptFor(choice, signedIn ? 'signed-in' : 'connected', started));
   return { connected: cw, identityKey, handle, paymail, signedIn, walletType: walletTypeOf(choice), substrate: substrateOf(choice), reason };
 }
