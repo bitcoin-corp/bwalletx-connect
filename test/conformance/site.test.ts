@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { announceExtension, extensionWallet, pairLinkOf, walletFor } from './wallet';
+import { announceExtension, extensionWallet, pairLinkOf, refused, walletFor } from './wallet';
 
 // Run with: pnpm test:site <site.json>. See README.md in this folder.
 interface Site {
@@ -9,9 +9,12 @@ interface Site {
   connect: string;
   connected: string;
   disconnect?: string;
+  ask?: string;
   request?: string;
   requested?: string;
   local?: string;
+  getUrl?: string;
+  extensionUrl?: string;
 }
 const file = process.env.SITE;
 const site: Site = file ? JSON.parse(readFileSync(file, 'utf8')) : { url: '', connect: '', connected: '' };
@@ -21,7 +24,8 @@ const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KH
 const WAIT = 15_000;
 const LIMIT = 285_000; // the whole run
 
-describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
+const canAsk = !!(site.ask || (site.request && site.requested));
+describe.skipIf(!file)(`connecting to ${site.url}${site.local ? ` (NOT the live site: the copy at ${site.local})` : ''}`, { timeout: 45_000 }, () => {
   let browser: Browser;
   let context: BrowserContext | undefined;
   let stop: ReturnType<typeof setTimeout>;
@@ -36,6 +40,7 @@ describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
     wallets.splice(0).forEach((w) => w.close());
     await context?.close().catch(() => {});
     context = undefined;
+    expect(refused.splice(0).filter((a) => /action|output|certificate/i.test(a)), 'the site asked for a payment, or something as serious').toEqual([]);
   });
   afterAll(async () => {
     clearTimeout(stop);
@@ -92,6 +97,22 @@ describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
     }
     throw new Error(`No link ${name} on the pairing card`);
   };
+  /** Make the site ask its wallet for something free. Resolves when the page has the answer. */
+  const ask = async (page: Page) => {
+    if (!site.ask) {
+      await press(page, site.request!);
+      return find(page, site.requested!);
+    }
+    await connected(page);
+    for (const frame of page.frames()) if (await frame.locator(site.connected).first().isVisible().catch(() => false)) return frame.evaluate(site.ask);
+  };
+  /** Not what the page says, but whether this wallet is reached. */
+  const reaches = async (page: Page, w: Awaited<ReturnType<typeof walletFor>>) => {
+    const before = w.phone.requests.length;
+    await ask(page);
+    await expect.poll(() => w.phone.requests.length, { timeout: WAIT, message: 'the wallet was asked' }).toBeGreaterThan(before);
+  };
+  const cards = async (page: Page) => (await Promise.all(page.frames().map((f) => f.locator('.bwx-ov').count()))).reduce((a, b) => a + b, 0);
   const wallet = async (link: string, opts?: { manual?: boolean }) => {
     const w = await walletFor(link, opts);
     wallets.push(w);
@@ -134,7 +155,7 @@ describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
     expect(href).toMatch(/^intent:\/\/pair\?.*scheme=bwalletx;S\.browser_fallback_url=https/);
   });
 
-  it('iPhone: one approval, and the new tab is connected, still is after a reload, and so is the first tab', async () => {
+  it('iPhone: one approval, and the new tab says connected, also after a reload, and so does the first tab', async () => {
     const { first, back, w } = await connectedPhone();
     expect(w.phone.requests, 'nothing more is asked of a wallet that is now in the background').toEqual([]);
     expect(new URL(back.url()).hash, 'the return is gone from the address').toBe('');
@@ -152,13 +173,31 @@ describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
     await find(back, site.connect);
   });
 
-  it.skipIf(!site.request || !site.requested)('a request made while the wallet is asleep offers the way to it, and is answered when it wakes', async () => {
+  it.skipIf(!canAsk)('the wallet really answers: after the return, after a reload, and in both tabs', async () => {
+    const { first, back, w } = await connectedPhone();
+    const step = async (where: string, page: Page) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`No answer from the wallet ${where}`)), WAIT)));
+      await Promise.race([reaches(page, w), late]).finally(() => clearTimeout(timer));
+    };
+    await step('after the return', back);
+    await back.reload();
+    await connected(back);
+    await step('after a reload', back);
+    await first.reload();
+    await connected(first);
+    await step('in the first tab, with both open', first);
+    await step('in the second tab, with both open', back);
+  });
+
+  it.skipIf(!canAsk)('a request made while the wallet is asleep offers the way to it, and is answered when it wakes', async () => {
     const { back, w } = await connectedPhone();
     w.sleep();
-    await press(back, site.request!);
+    const answer = reaches(back, w);
+    answer.catch(() => {});
     await find(back, 'a[href^="bwalletx:"]');
     await w.wake();
-    await find(back, site.requested!);
+    await answer;
   });
 
   it('computer: connects by QR', async () => {
@@ -207,14 +246,20 @@ describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
     await connected(page);
   });
 
-  for (const [where, ua, id] of [['iPhone: "Get bWalletX"', IPHONE, 'get-bwalletx'], ['computer: "Browser extension"', undefined, 'get-extension']] as const) {
-    it(`${where} opens when there is none`, async () => {
+  for (const [where, ua, id, to] of [
+    ['iPhone: "Get bWalletX"', IPHONE, 'get-bwalletx', site.getUrl ?? 'https://bwalletx.com/get'],
+    ['computer: "Browser extension"', undefined, 'get-extension', site.extensionUrl ?? 'https://bwalletx.com/extension'],
+  ] as const) {
+    it(`${where} opens ${to} when there is none`, async () => {
       await device(ua);
       const page = await open();
       await press(page, site.connect);
-      const opened = context!.waitForEvent('page', { timeout: 6000 });
+      const asked = context!.waitForEvent('request', { predicate: (r) => r.isNavigationRequest() && new URL(r.url()).origin !== new URL(site.url).origin, timeout: 6000 });
+      asked.catch(() => {});
       await press(page, `a[data-wallet="${id}"]`);
-      expect(new URL((await (await opened).evaluate(() => location.href).catch(async () => (await opened).url())) || 'about:blank').protocol).toMatch(/^(https|about):$/);
+      const request = await asked;
+      expect(request.url()).toBe(to);
+      expect((await request.response())?.status(), 'the page is there').toBeLessThan(400);
     });
   }
 
@@ -225,31 +270,30 @@ describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
     const no = await wallet(pairLinkOf((await linkOf(page, /web\.bwalletx\.com/)).href), { manual: true });
     await expect.poll(() => !!no.phone.sealer, { timeout: WAIT }).toBe(true);
     await no.decline();
-    await expect.poll(async () => (await Promise.all(page.frames().map((f) => f.locator('.bwx-ov').count()))).reduce((a, b) => a + b, 0), { timeout: WAIT, message: 'the card closes' }).toBe(0);
+    await expect.poll(() => cards(page), { timeout: WAIT, message: 'the card closes' }).toBe(0);
     await choose(page, 'web');
     await wallet(pairLinkOf((await linkOf(page, /web\.bwalletx\.com/)).href));
     await connected(page);
   });
 
-  it('an expired link says so by closing, and a new one works', async () => {
+  it('an expired link closes its card, and a new link works', async () => {
     await device();
     const page = await context!.newPage();
     await page.clock.install();
     await page.goto(site.url);
     await choose(page, 'web');
-    await linkOf(page, /web\.bwalletx\.com/);
+    const old = (await linkOf(page, /web\.bwalletx\.com/)).href;
     await page.clock.fastForward('02:05');
-    await expect.poll(async () => (await Promise.all(page.frames().map((f) => f.locator('.bwx-ov').count()))).reduce((a, b) => a + b, 0), { timeout: WAIT, message: 'the card closes' }).toBe(0);
-    await find(page, site.connect);
+    await expect.poll(() => cards(page), { timeout: WAIT, message: 'the card closes' }).toBe(0);
+    await choose(page, 'web');
+    const { href } = await linkOf(page, /web\.bwalletx\.com/);
+    expect(href).not.toBe(old);
+    await wallet(pairLinkOf(href));
+    await connected(page);
   });
 
-  it('two tabs of one site stay connected together', async () => {
-    const { back, w } = await connectedPhone();
-    const second = await open();
-    await connected(second);
-    await back.reload();
-    await connected(back);
-    await connected(second);
-    expect(w.phone.requests.filter((r) => r === 'createAction')).toEqual([]);
+  it('a second tab of the site says connected too', async () => {
+    await connectedPhone();
+    await connected(await open());
   });
 });

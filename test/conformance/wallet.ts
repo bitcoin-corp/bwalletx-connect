@@ -12,8 +12,22 @@ export function pairLinkOf(href: string): string {
   return `https://www.bwallet.space/pair?${url.searchParams}`;
 }
 
-// ProtoWallet is keys only. A paired bWalletX also says whether it is unlocked.
+// ProtoWallet is keys only. A real bWalletX also says whether it is unlocked.
 Object.assign(ProtoWallet.prototype, { isAuthenticated: async () => ({ authenticated: true }), waitForAuthentication: async () => ({ authenticated: true }) });
+
+const FREE = ['isAuthenticated', 'waitForAuthentication', 'getPublicKey', 'createSignature', 'verifySignature', 'encrypt', 'decrypt', 'createHmac', 'verifyHmac'];
+/** Everything a site asked for that these wallets don't do. A payment here fails the test (site.test.ts). */
+export const refused: string[] = [];
+/**
+ * Only what costs and promises nothing, and a signature only to sign in. A made-up yes to a payment could be recorded by
+ * a real site as money it was sent.
+ */
+export function allowed(action: string, params: unknown): boolean {
+  const protocol = (params as { protocolID?: unknown[] } | undefined)?.protocolID;
+  const ok = FREE.includes(action) && (action !== 'createSignature' || (Array.isArray(protocol) && protocol[0] === 2 && protocol[1] === 'bwallet sign in'));
+  if (!ok) refused.push(action);
+  return ok;
+}
 
 /** The simulated phone on the real relay, with a throwaway key. It can decline, fall asleep and wake up. */
 export async function walletFor(link: string, opts: { manual?: boolean } = {}) {
@@ -31,13 +45,29 @@ export async function walletFor(link: string, opts: { manual?: boolean } = {}) {
   let ws: WS | undefined;
   for (let tries = 1; !ws; tries++) {
     ws = await join().catch(async (e: Error) => {
-      if (tries >= 10) throw e;
+      if (tries >= 25) throw e;
       await new Promise((r) => setTimeout(r, 500));
       return undefined;
     });
   }
   ws.onerror = null;
   const phone = fakePhone(link, () => ws as unknown as SocketLike, PrivateKey.fromRandom(), { fold: true, v2: true, manual: opts.manual });
+  // Every request is checked as it is opened, before the phone can answer it.
+  let sealer: typeof phone.sealer;
+  Object.defineProperty(phone, 'sealer', {
+    get: () => sealer,
+    set(made: NonNullable<typeof sealer>) {
+      const read = made.open.bind(made);
+      made.open = async (frame) => {
+        const m = (await read(frame)) as PairMessage | null;
+        if (m?.t !== 'req' || allowed(m.action, m.params)) return m;
+        const no: PairMessage = { t: 'res', id: m.id, error: { code: 'NOT_IN_THIS_TEST', message: `The test wallet doesn't do ${m.action}` } };
+        phone.ws!.send(JSON.stringify(await made.seal(no)));
+        return null;
+      };
+      sealer = made;
+    },
+  });
   let heard = phone.ws!.onmessage as ((ev: { data: unknown }) => unknown) | null;
   for (const ev of missed.splice(0)) await heard?.(ev);
   return {
@@ -70,7 +100,7 @@ export function extensionWallet(ready: Promise<void> = Promise.resolve()) {
     if (method === 'isAuthenticated') return { authenticated: unlocked };
     await ready;
     if (method === 'waitForAuthentication') return { authenticated: true };
-    if (!['getPublicKey', 'createSignature', 'encrypt', 'decrypt', 'createHmac', 'verifySignature'].includes(method)) throw new Error(`${method} is not part of this test`);
+    if (!allowed(method, params)) throw new Error(`The test wallet doesn't do ${method}`);
     return wallet[method]!(params);
   };
 }

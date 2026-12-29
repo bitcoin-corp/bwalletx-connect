@@ -7,7 +7,7 @@ over the real relay.
 pnpm test:site test/conformance/sites/bwriterx.json
 ```
 
-It uses throwaway keys, never pays or asks for a payment, opens one browser and stops itself within 5 minutes. A site
+It uses throwaway keys, refuses every payment and any signature that isn't a sign-in, fails if the site asks for a payment, opens one browser and stops itself within 5 minutes. A site
 with accounts will see a few sign-ins from new keys. Use `CHROME=/path/to/chrome` to pick the browser.
 
 ## Describe a site
@@ -18,11 +18,14 @@ with accounts will see a few sign-ins from new keys. Use `CHROME=/path/to/chrome
 | `connect` | Selector of the Connect button (found in any frame, and through open shadow roots) |
 | `connected` | Selector that only matches once connected |
 | `disconnect` | Optional. What to click to disconnect. A browser confirm box is accepted |
-| `request` | Optional. A button that asks the wallet for something **free** (never a payment) once connected |
+| `ask` | Optional. JavaScript for the page, in the frame with the Connect button, that asks the wallet for something **free** and returns a promise of the answer |
+| `request` | Or: a button that asks the wallet for something **free** (never a payment) once connected |
 | `requested` | With `request`: selector that only matches once the wallet has answered |
 | `local` | Optional. `http://localhost:3000`: test this copy under the site's own address, before it is published |
+| `getUrl`, `extensionUrl` | Optional. Where the install links go, if the site changed them |
 
-A case that can't run without an optional field is reported as **skipped**, not passed.
+Without `ask` or `request`, "connected" is only what the page says, and whether the wallet really answers is **not checked**.
+Cases that can't run are counted at the end as not checked. They are not passes.
 
 ## What it can't show
 
