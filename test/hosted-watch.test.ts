@@ -14,14 +14,14 @@ const code = (v: string) => `/* release ${v} */`, VERSIONS = ['0.9.1', '0.9.2', 
 type File = { status?: number; type?: string; body?: string; to?: string; drop?: boolean; only?: RegExp };
 type List = { versions: Record<string, { sha256: string; integrity: string }>; channels: Record<string, { now: string[]; before: string[] }> };
 
-let files: Record<string, File>, list: List, asked: Record<string, number>, server: Server, host: string, sent: { title: string; priority: string; text: string }[], refuse = false;
+let files: Record<string, File>, list: List, asked: Record<string, number>, sent: { title: string; priority: string; text: string }[], refuse = false;
 const js = (v: string): File => ({ type: 'text/javascript; charset=utf-8', body: code(v) });
 const manifest = (channels: Record<string, string>, versions = VERSIONS): File => ({ type: 'application/json', body: JSON.stringify({
   channels: Object.fromEntries(Object.entries(channels).map(([c, v]) => [c, { version: v, file: `/${c}/connect.js`, pinned: `/${v}/connect.js`, integrity: sri(code(v)) }])),
   versions: Object.fromEntries(versions.map((v) => [v, { file: `/${v}/connect.js`, integrity: sri(code(v)), channel: 'v0.9' }])),
 }) });
 
-server = createServer((q, r) => {
+const server: Server = createServer((q, r) => {
   const path = q.url!, f = files[path]; asked[path] = (asked[path] ?? 0) + 1;
   if (q.method === 'POST') { const parts: Buffer[] = []; q.on('data', (c) => parts.push(c)); q.on('end', () => { if (!refuse) sent.push({ title: String(q.headers.title), priority: String(q.headers.priority), text: Buffer.concat(parts).toString() }); r.writeHead(refuse ? 500 : 200).end(); }); return; }
   if (f?.drop) { q.socket.destroy(); return; }
@@ -30,7 +30,7 @@ server = createServer((q, r) => {
   r.writeHead(f.status ?? 200, { 'content-type': f.type ?? 'text/plain' }).end(f.body ?? '');
 });
 await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
-host = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+const host = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 afterAll(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
 
 beforeEach(() => {
