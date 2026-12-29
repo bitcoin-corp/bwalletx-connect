@@ -1,6 +1,7 @@
 export { bindPrewarm, isFramed, DEFAULT_DISCOVER_MS, XDM_RESPONSE_TIMEOUT_MS, BWALLETX_RDNS, RDNS_EXTENSION, RDNS_MOBILE } from './discover.js';
 export type { FoundWallet, FoundBy } from './discover.js';
 export type { Brc100Wallet } from './wallet-like.js';
+export { disconnect } from './disconnect.js';
 export { clearPairing, onPageWake, isAllowedReturn, hasReturnFragment } from './pair.js';
 export type { PairingOptions, PairConnectionOptions, PairStorage, PairedWallet, SocketLike, SocketFactory, FoldedSignIn, ResumeOptions, ResumedPairing } from './pair.js';
 export { waitIfLocked, challengeWantsIdentityKey, foldableLogin, LOGIN_PROTOCOL } from './signin.js';

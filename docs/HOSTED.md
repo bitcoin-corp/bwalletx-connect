@@ -127,6 +127,7 @@ What could go wrong, and what stops it:
 | An old file changes after people pinned it. | Versioned files are immutable. A later run takes published versions from their npm tarballs (registry-verified), never from a rebuild, so the bytes behind an immutable URL never change. Their SRI is in `channels.json`. |
 | A hostile or stale CDN response breaks sites. | Each npm build only takes a copy that is newer and on its own channel. On any failure or delay it falls back to its bundled copy within 1.5 s. |
 | A site's CSP doesn't allow `connect.bwalletx.com`. | The script errors and the bundle runs. Add `https://connect.bwalletx.com` to `script-src` to get updates. |
+| A site enforces Trusted Types (`require-trusted-types-for 'script'`). | The browser refuses the loader's script (one violation is reported) and the bundle runs. Such a site should set `hosted: false`. |
 | The page loads two copies, or loads one twice. | The first flow call locks the page to one copy. The newest copy owns `window.__bwalletxConnect` and `window.bWalletXConnect`. |
 | The script reads wallet keys. | It never has them. Signing and paying happen inside the wallet, after the visitor approves. The hosted script has the same reach as the npm build it replaces, and no more. |
 | MIME confusion or hotlink tricks. | `X-Content-Type-Options: nosniff`, `Content-Type: text/javascript`, HSTS. |

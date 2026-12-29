@@ -25,10 +25,13 @@
  * Events (bubble, composed): bwalletx-connected { identityKey }, bwalletx-disconnected.
  */
 import { discoverBwalletX } from './discover.js';
-import { clearPairing } from './pair.js';
 import { connectBwalletX } from './signin.js';
 import { pairingModal } from './modal.js';
-import { markSvg, SIGNIN_CSS } from './element.js';
+import { SIGNIN_CSS } from './element.js';
+import { markNode } from './mark.js';
+import { draw, h } from './dom.js';
+import { disconnect } from './disconnect.js';
+import { clearPairing } from './pair.js';
 import { BWALLETX_TYPE, forgetWalletChoice, rememberWalletChoice, rememberedWalletChoice } from './choice.js';
 import type { Substrate } from './wallets.js';
 import { keepBundled } from './runtime.js';
@@ -202,9 +205,12 @@ function createClass(): CustomElementConstructor {
       }
     }
 
-    disconnect() {
-      try { clearPairing(); } catch { /* none */ }
-      try { window.postMessage({ type: 'bwallet:disconnect' }, location.origin); } catch { /* no window */ }
+    /**
+     * Clears the connection here. { wallet: true } also tells the wallet: only from a button the person pressed (this one's
+     * own press does), never when a session expires.
+     */
+    disconnect(o?: { wallet?: boolean }) {
+      void (o?.wallet === true ? disconnect() : clearPairing());
       this.#key = null; this.#paymail = null; dropLegacyConnectedKey();
       if (rememberedWalletChoice()?.type === BWALLETX_TYPE) forgetWalletChoice();
       this.#set('available');
@@ -212,26 +218,28 @@ function createClass(): CustomElementConstructor {
     }
 
     #render() {
-      const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
       const size = this.getAttribute('size') ?? 'sm';
       const px = size === 'lg' ? 20 : size === 'md' ? 17 : 15;
-      const mark = `<span class="mark" part="mark">${markSvg(px)}</span>`;
-      const css = `<style>${SIGNIN_CSS}${CHIP_CSS}</style>`;
+      const mark = (busy = false) => h('span', { class: 'mark', part: 'mark' }, busy ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : markNode(px));
+      const label = (text: string) => h('span', { class: 'txt', part: 'text' }, h('b', { part: 'label' }, text));
+      const css = h('style', {}, `${SIGNIN_CSS}${CHIP_CSS}`);
       const s = this.#state;
       if (s === 'none') {
         const href = this.getAttribute('get-url') ?? getUrlFor(navigator.userAgent, (navigator.maxTouchPoints ?? 0) > 1);
-        this.#root.innerHTML = `${css}<a class="btn" part="button" href="${esc(href)}" target="_blank" rel="noopener">${mark}<span class="txt" part="text"><b part="label">Get bWalletX</b></span></a>`;
+        draw(this.#root, css, h('a', { class: 'btn', part: 'button', href, target: '_blank', rel: 'noopener' }, mark(), label('Get bWalletX')));
         return;
       }
       if (s === 'connected' && this.#key) {
         const name = handleLabel(this.#key, this.#paymail);
-        this.#root.innerHTML = `${css}<button type="button" class="chip" part="button chip" title="Connected to bWalletX. Click to disconnect." aria-label="Connected as ${esc(name)}. Disconnect">${mark}<span class="txt" part="text"><b part="label">${esc(name)}</b></span><span class="dot" aria-hidden="true"></span></button>`;
-        this.#root.querySelector('button')!.onclick = () => this.disconnect();
+        const chip = h('button', { type: 'button', class: 'chip', part: 'button chip', title: 'Connected to bWalletX. Click to disconnect.', 'aria-label': `Connected as ${name}. Disconnect` }, mark(), label(name), h('span', { class: 'dot', 'aria-hidden': 'true' }));
+        chip.onclick = () => this.disconnect({ wallet: true });
+        draw(this.#root, css, chip);
         return;
       }
       const busy = s === 'connecting' || s === 'checking';
-      this.#root.innerHTML = `${css}<button type="button" part="button"${busy ? ' aria-busy="true"' : ''}>${busy ? '<span class="mark" part="mark"><span class="spin" aria-hidden="true"></span></span>' : mark}<span class="txt" part="text"><b part="label">${s === 'connecting' ? 'Connecting…' : 'Connect bWalletX'}</b></span></button>`;
-      this.#root.querySelector('button')!.onclick = () => void this.connect();
+      const button = h('button', { type: 'button', part: 'button', 'aria-busy': busy && 'true' }, mark(busy), label(s === 'connecting' ? 'Connecting…' : 'Connect bWalletX'));
+      button.onclick = () => void this.connect();
+      draw(this.#root, css, button);
     }
   };
 }

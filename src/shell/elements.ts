@@ -5,6 +5,8 @@
  */
 import { SLOT_IDS, isSlotId, slotPath, type BappManifest, type SlotId } from './manifest.js';
 import { detectWalletUA, walletState } from './wallet.js';
+import { pageAddress, pictureAddress } from '../address.js';
+import { draw, h, svgNode, svgText, type Shape } from '../dom.js';
 
 export const TOKENS = {
   barHeight: 88, barBg: '#0A0B0D', hairline: '#1C1C1E', icon: 20, active: '#FFD24D', inactive: '#F2F2F0',
@@ -12,17 +14,22 @@ export const TOKENS = {
 } as const;
 
 const DEFAULT_LABELS: Record<SlotId, string> = { wallet: 'Wallet', exchange: 'Exchange', b: 'b', feed: 'Feed', chat: 'Chat' };
-const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const shape = (...parts: Shape[]): Shape => ['svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, ...parts];
+const path = (d: string): Shape => ['path', { d }];
+const SHAPES = {
+  wallet: shape(['rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }], path('M3 10h18')),
+  exchange: shape(path('M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4')),
+  feed: shape(['rect', { x: 4, y: 4, width: 16, height: 16, rx: 2 }], path('M8 9h8M8 13h8M8 17h5')),
+  chat: shape(path('M21 12a8 8 0 0 1-12 7l-5 1 1-4a8 8 0 1 1 16-4z')),
+  menu: shape(path('M4 6h16M4 12h16M4 18h16')),
+  close: shape(path('M6 6l12 12M18 6L6 18')),
+};
+/** The shell's icons as markup, for your own page. */
 export const ICONS = {
-  wallet: svg('<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/>'),
-  exchange: svg('<path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/>'),
-  feed: svg('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/>'),
-  chat: svg('<path d="M21 12a8 8 0 0 1-12 7l-5 1 1-4a8 8 0 1 1 16-4z"/>'),
-  menu: svg('<path d="M4 6h16M4 12h16M4 18h16"/>'),
-  close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  wallet: svgText(SHAPES.wallet), exchange: svgText(SHAPES.exchange), feed: svgText(SHAPES.feed),
+  chat: svgText(SHAPES.chat), menu: svgText(SHAPES.menu), close: svgText(SHAPES.close),
 };
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const Base: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (class {} as unknown as typeof HTMLElement) : HTMLElement;
 
 /** in-wallet attribute: "true" / "false" force it; anything else = auto-detect. */
@@ -37,10 +44,15 @@ function emit(el: HTMLElement, type: string, detail: unknown, cancelable = false
   return el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true, cancelable }));
 }
 
-/** Fire bapp-navigate; unless prevented (or navigate="manual"), go to the path. */
+/**
+ * Fire bapp-navigate; unless prevented (or navigate="manual"), go to the path. Checked here too, at the press: a manifest
+ * can change after it was drawn. A path that isn't a page of this site goes nowhere, and no event carries it.
+ */
 function navigate(el: HTMLElement, detail: { slot?: SlotId; path: string | null }): void {
+  const to = pageAddress(detail.path);
+  if (detail.path !== null && !to) return;
   const ok = emit(el, 'bapp-navigate', { ...detail, source: 'web' }, true);
-  if (ok && detail.path && el.getAttribute('navigate') !== 'manual') location.assign(detail.path);
+  if (ok && to && el.getAttribute('navigate') !== 'manual') location.assign(to);
 }
 
 abstract class ShellElement extends Base {
@@ -56,6 +68,8 @@ abstract class ShellElement extends Base {
   disconnectedCallback(): void { window.removeEventListener('bapp-wallet', this.onWallet); }
   attributeChangedCallback(): void { if (this.shadowRoot) this.render(); }
   protected accent(): string { return this._manifest?.theme?.accent ?? TOKENS.active; }
+  /** The accent goes in as one property's value, so whatever it says it can't add a rule of its own. */
+  protected tint<E extends HTMLElement>(e: E): E { e.style.setProperty('--bwx-accent', this.accent()); return e; }
   abstract render(): void;
 }
 
@@ -98,23 +112,25 @@ export class BwalletxBarElement extends ShellElement {
     const active = this.active;
     const slots = SLOT_IDS.map((id) => {
       const s = m?.slots[id];
-      const enabled = !!s?.enabled;
+      // A slot is never hidden, so one that leads off this site is greyed out like one that isn't used.
+      const enabled = !!s?.enabled && (s.path === undefined || !!pageAddress(s.path));
       const label = s?.label ?? DEFAULT_LABELS[id];
-      const cur = active === id ? ' aria-current="page"' : '';
-      const dis = enabled ? '' : ' disabled aria-disabled="true"';
-      if (id === 'b') return `<button type="button" data-slot="b" aria-label="b agent${m ? ` in ${esc(m.name)}` : ''}"${cur}${dis}><span class="b">b</span></button>`;
-      return `<button type="button" data-slot="${id}" aria-label="${esc(label)}"${cur}${dis}>${ICONS[id]}<span class="lbl">${esc(label)}</span></button>`;
-    }).join('');
-    root.innerHTML = `<style>${BAR_CSS}</style><nav part="bar" aria-label="${m ? esc(m.name) : 'App'} navigation" style="--bwx-accent:${this.accent()}">${slots}</nav>`;
-    root.querySelectorAll<HTMLButtonElement>('button[data-slot]').forEach((b) => {
-      const id = b.dataset.slot as SlotId;
-      if (id === 'b') this.wireB(b);
-      else b.addEventListener('click', () => this.go(id));
+      const attrs = { type: 'button', 'data-slot': id, 'aria-current': active === id && 'page', disabled: !enabled, 'aria-disabled': !enabled && 'true' };
+      if (id === 'b') {
+        const b = h('button', { ...attrs, 'aria-label': `b agent${m ? ` in ${m.name}` : ''}` }, h('span', { class: 'b' }, 'b'));
+        this.wireB(b);
+        return b;
+      }
+      const b = h('button', { ...attrs, 'aria-label': label }, svgNode(SHAPES[id]), h('span', { class: 'lbl' }, label));
+      b.addEventListener('click', () => this.go(id));
+      return b;
     });
+    draw(root, h('style', {}, BAR_CSS), this.tint(h('nav', { part: 'bar', 'aria-label': `${m ? m.name : 'App'} navigation` }, ...slots)));
   }
   private go(id: SlotId): void {
     const m = this._manifest;
-    if (!m || !m.slots[id]?.enabled) return;
+    const path = m && slotPath(m, id);
+    if (!m || !m.slots[id]?.enabled || (path && !pageAddress(path))) return;
     this.active = id;
     navigate(this, { slot: id, path: slotPath(m, id) });
   }
@@ -132,8 +148,9 @@ export class BwalletxBarElement extends ShellElement {
     b.addEventListener('click', () => {
       if (this.held) { this.held = false; return; }
       if (!this._manifest?.slots.b.enabled) return;
-      emit(this, 'bapp-b-press', { path: slotPath(this._manifest, 'b') });
       const p = slotPath(this._manifest, 'b');
+      if (p && !pageAddress(p)) return;
+      emit(this, 'bapp-b-press', { path: p });
       if (p) this.go('b');
     });
   }
@@ -168,24 +185,27 @@ export class BwalletxTopbarElement extends ShellElement {
     const name = this.getAttribute('title') ?? m?.name ?? '';
     const sub = this.getAttribute('subtitle');
     const initials = name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) || 'b';
-    const icon = m?.icon ? `<img src="${esc(m.icon)}" alt="">` : esc(initials);
+    const icon = pictureAddress(m?.icon);
     const strip = this.getAttribute('strip') !== 'off';
-    root.innerHTML = `<style>${TOP_CSS}</style><header part="topbar" style="--bwx-accent:${this.accent()}">
-${strip ? `<div class="strip" part="strip"><slot name="strip-left"></slot><slot name="strip-right"></slot></div>` : ''}
-<div class="row" part="row">
-${menu ? `<button type="button" class="btn" data-act="menu" aria-label="bWalletX menu">${ICONS.menu}</button>` : ''}
-<button type="button" class="btn app" data-act="drawer" aria-label="${esc(name || 'App')} home and sections" aria-haspopup="true">${icon}</button>
-<div class="title" part="title">${esc(name)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>
-<div class="tools"><slot name="tools"></slot>${wallet ? `<button type="button" class="btn" data-act="close" aria-label="Close ${esc(name || 'app')}">${ICONS.close}</button>` : ''}</div>
-</div></header>`;
-    root.querySelector('[data-act="menu"]')?.addEventListener('click', () => emit(this, 'bapp-menu', {}));
-    root.querySelector('[data-act="close"]')?.addEventListener('click', () => emit(this, 'bapp-close', {}));
-    root.querySelector('[data-act="drawer"]')?.addEventListener('click', () => {
+    const tool = (act: string, label: string, icon: Shape, run: () => void) => {
+      const b = h('button', { type: 'button', class: 'btn', 'data-act': act, 'aria-label': label }, svgNode(icon));
+      b.addEventListener('click', run);
+      return b;
+    };
+    const app = h('button', { type: 'button', class: 'btn app', 'data-act': 'drawer', 'aria-label': `${name || 'App'} home and sections`, 'aria-haspopup': 'true' }, icon ? h('img', { src: icon, alt: '' }) : initials);
+    app.addEventListener('click', () => {
       if (!emit(this, 'bapp-drawer-toggle', {}, true)) return;
       const id = this.getAttribute('drawer');
       const d = (id ? document.getElementById(id) : document.querySelector('bwalletx-drawer')) as BwalletxDrawerElement | null;
       d?.toggle();
     });
+    draw(root, h('style', {}, TOP_CSS), this.tint(h('header', { part: 'topbar' },
+      strip && h('div', { class: 'strip', part: 'strip' }, h('slot', { name: 'strip-left' }), h('slot', { name: 'strip-right' })),
+      h('div', { class: 'row', part: 'row' },
+        menu && tool('menu', 'bWalletX menu', SHAPES.menu, () => emit(this, 'bapp-menu', {})),
+        app,
+        h('div', { class: 'title', part: 'title' }, name, !!sub && h('small', {}, sub)),
+        h('div', { class: 'tools' }, h('slot', { name: 'tools' }), wallet && tool('close', `Close ${name || 'app'}`, SHAPES.close, () => emit(this, 'bapp-close', {})))))));
   }
 }
 
@@ -215,17 +235,27 @@ export class BwalletxDrawerElement extends ShellElement {
     const m = this._manifest;
     const cur = this.getAttribute('current') ?? (typeof location !== 'undefined' ? location.pathname : '/');
     const items = m ? [{ label: 'Home', path: m.home }, ...m.drawer] : [];
-    const links = items.map((it, i) => `<a href="${esc(it.path)}" data-i="${i}"${it.path === cur ? ' aria-current="page"' : ''}>${'icon' in it && it.icon ? `<img src="${esc(it.icon)}" alt="">` : ''}${esc(it.label)}</a>`).join('');
-    const back = inWallet(this) ? `<hr><a href="#" class="back" data-act="close">← Back to bWalletX</a>` : '';
-    root.innerHTML = `<style>${DRAWER_CSS}</style><div class="scrim" part="scrim"></div><nav part="drawer" aria-label="${m ? esc(m.name) : 'App'} sections" style="--bwx-accent:${this.accent()}"><h4>${m ? esc(m.name) : ''}</h4>${links}${back}</nav>`;
-    root.querySelector('.scrim')!.addEventListener('click', () => this.toggle(false));
-    root.querySelectorAll<HTMLAnchorElement>('a[data-i]').forEach((a) => a.addEventListener('click', (e) => {
-      e.preventDefault();
-      const it = items[Number(a.dataset.i)]!;
-      this.toggle(false);
-      navigate(this, { path: it.path });
-    }));
-    root.querySelector('[data-act="close"]')?.addEventListener('click', (e) => { e.preventDefault(); this.toggle(false); emit(this, 'bapp-close', {}); });
+    const links = items.map((it, i) => {
+      const href = pageAddress(it.path);
+      if (!href) return null; // the address a middle click or "open in a new tab" uses, so a bad one is never drawn
+      const icon = 'icon' in it ? pictureAddress(it.icon) : null;
+      const a = h('a', { href, 'data-i': i, 'aria-current': it.path === cur && 'page' }, icon && h('img', { src: icon, alt: '' }), it.label);
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        this.toggle(false);
+        navigate(this, { path: it.path });
+      });
+      return a;
+    });
+    const nav = this.tint(h('nav', { part: 'drawer', 'aria-label': `${m ? m.name : 'App'} sections` }, h('h4', {}, m?.name), ...links));
+    if (inWallet(this)) {
+      const back = h('a', { href: '#', class: 'back', 'data-act': 'close' }, '← Back to bWalletX');
+      back.addEventListener('click', (e) => { e.preventDefault(); this.toggle(false); emit(this, 'bapp-close', {}); });
+      nav.append(h('hr'), back);
+    }
+    const scrim = h('div', { class: 'scrim', part: 'scrim' });
+    scrim.addEventListener('click', () => this.toggle(false));
+    draw(root, h('style', {}, DRAWER_CSS), scrim, nav);
   }
 }
 

@@ -6,7 +6,9 @@ import qrcode from 'qrcode-generator';
 import type { PairingOptions } from './pair.js';
 import { isLocalDesktop, type WalletOption } from './wallets.js';
 import { metanetOffered, metanetOption, METANET_NOTE } from './metanet.js';
-import { GET_URL, markSvg } from './element.js';
+import { GET_URL } from './element.js';
+import { markNode } from './mark.js';
+import { svgNode } from './dom.js';
 import { chooserOrder, isPresentBwalletX, substrateOf } from './choice.js';
 import { isTouchDevice } from './device.js';
 import { browserHint } from './protocol.js';
@@ -137,6 +139,7 @@ a.bwx-btn{display:block;text-align:center;text-decoration:none;box-sizing:border
 .bwx-primary{background:linear-gradient(180deg,#fcd34d,#f59e0b);color:#000;border:0;font-weight:700;min-height:48px;padding:13px 12px}
 .bwx-stack{display:flex;flex-direction:column;gap:8px}
 .bwx-list{display:flex;flex-direction:column;gap:8px}
+.bwx-list[hidden]{display:none}
 .bwx-opt{display:flex;align-items:center;gap:10px;text-align:left}
 .bwx-opt img{width:24px;height:24px;border-radius:6px}
 .bwx-tag{margin-left:auto;font-size:11px;color:#8d866f;white-space:nowrap}
@@ -179,12 +182,26 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
-/** An SVG QR code for `text` (error correction M). */
-export function qrSvg(text: string): string {
+function qrFor(text: string) {
   const q = qrcode(0, 'M');
   q.addData(text);
   q.make();
-  return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  return q;
+}
+const QR = { cellSize: 4, margin: 2 };
+
+/** An SVG QR code for `text` (error correction M), as markup. */
+export function qrSvg(text: string): string {
+  return qrFor(text).createSvgTag({ ...QR, scalable: true });
+}
+
+/** The same QR code as an element: what createSvgTag writes, drawn. */
+export function qrNode(text: string): SVGElement {
+  const q = qrFor(text), n = q.getModuleCount(), { cellSize: c, margin } = QR, size = n * c + margin * 2;
+  let d = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x * c + margin},${y * c + margin}l${c},0 0,${c} -${c},0 0,-${c}z `;
+  return svgNode(['svg', { version: '1.1', viewBox: `0 0 ${size} ${size}`, preserveAspectRatio: 'xMinYMin meet' },
+    ['rect', { width: '100%', height: '100%', fill: 'white', cx: 0, cy: 0 }], ['path', { d, stroke: 'transparent', fill: 'black' }]]);
 }
 
 
@@ -288,7 +305,7 @@ export function pairingModal(o: PairingModalOptions = {}): PairingOptions & { cl
       }
       const p = el('p', '', 'Scan with bWalletX on your phone, or paste the link into web.bwalletx.com.');
       const qr = el('div', 'bwx-qr');
-      qr.innerHTML = qrSvg(link);
+      qr.append(qrNode(link));
       const row = el('div', 'bwx-row');
       const copy = el('button', 'bwx-btn', 'Copy link');
       copy.onclick = () => void navigator.clipboard?.writeText(link).then(() => (copy.textContent = 'Copied'));
@@ -366,7 +383,7 @@ function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string
   b.dataset.wallet = w.id;
   if (w.isBwalletX) {
     const mk = el('span', 'bwx-mk');
-    mk.innerHTML = markSvg(18);
+    mk.append(markNode(18));
     b.append(mk);
   } else if (w.icon) {
     const img = el('img');
@@ -392,7 +409,7 @@ function optionRow(w: WalletOption, primary: boolean, sub?: string, tag?: string
  *   - phone: Open the bWalletX app · Web wallet · Get bWalletX.
  * bWalletX in the app's own browser (in-app or its frame) is a gold first row. Every other wallet (other BRC-100
  * wallets that were detected, "Use Metanet Desktop or another BRC-100 wallet" on computers, app-supplied options with
- * HandCash last) sits under a quiet "Other wallets" link. Resolves with the chosen option, or null when closed. The
+ * HandCash last) is folded under a quiet "Other wallets" link, open when no bWalletX answered. Resolves with the chosen option, or null when closed. The
  * phone, app and web rows all resolve with the phone-pairing option; pairingModal then shows the QR, the app link or
  * the web wallet link. "Get bWalletX" and "install the extension" are links and leave the sheet open.
  */
@@ -433,7 +450,7 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       a.rel = 'noopener';
       a.dataset.wallet = id;
       const mk = el('span', 'bwx-mk');
-      mk.innerHTML = markSvg(18);
+      mk.append(markNode(18));
       const t = el('span', 'bwx-txt');
       t.append(el('b', '', title), el('small', '', sub));
       a.append(mk, t);
@@ -479,12 +496,13 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
     }
     ui.box.append(list);
 
-    // Other wallets: quiet, folded. Detected BRC-100 wallets, Metanet Desktop (computers), then app-supplied options.
+    // Other wallets: quiet, folded behind a link. Detected BRC-100 wallets, Metanet Desktop (computers), then app-supplied
+    // options. Open from the start when no bWalletX answered here, so nobody is stuck.
     const others = chooserOrder(options.filter((w) => !w.isBwalletX && w !== desktop));
     const metanet = o.desktop !== false && metanetOffered() && !options.some((w) => w.substrate === 'json-api' || w.substrate === 'cicada');
     if (others.length || metanet) {
       const more = el('div', 'bwx-list');
-      more.hidden = true;
+      more.id = 'bwx-others';
       more.dataset.bwxOthers = '';
       for (const w of others) {
         const tag = w.kind === 'handcash' ? 'until BRC-100' : w.kind === 'brc100' ? 'Fewer features' : undefined;
@@ -503,13 +521,15 @@ export function chooseWallet(options: readonly WalletOption[], o: ChooseWalletOp
       const toggle = el('button', 'bwx-lnk', 'Other wallets');
       toggle.type = 'button';
       toggle.dataset.bwxOtherWallets = '';
-      toggle.onclick = () => {
-        more.hidden = false;
-        toggle.remove();
+      toggle.setAttribute('aria-controls', more.id);
+      const open = (yes: boolean) => {
+        more.hidden = !yes;
+        toggle.setAttribute('aria-expanded', String(yes));
       };
-      // Opened from "Other wallets" (the user asked for them): show them straight away.
-      if (o.showOthers) more.hidden = false;
-      else ui.box.append(toggle);
+      toggle.onclick = () => open(more.hidden);
+      open(o.showOthers || !present.length);
+      // Opened from "Other wallets" (the user asked for them): no link, just the list.
+      if (!o.showOthers) ui.box.append(toggle);
       ui.box.append(more);
     }
     const row = el('div', 'bwx-row');

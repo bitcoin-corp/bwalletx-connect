@@ -20,6 +20,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { WalletInterface } from '@bsv/sdk';
+import { disconnect as tellWallet } from './disconnect.js';
 import { clearPairing, hasReturnFragment, onPageWake } from './pair.js';
 import { declareWalletTheme } from './theme.js';
 import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
@@ -254,7 +255,13 @@ export interface BwalletXContextValue extends BwalletXState {
    * sign-in in flight (a session its verify already set is ended through logoutUrl).
    */
   forgetWallet(): void;
+  /** End the page's session (logoutUrl) and forget the wallet here. The wallet isn't told. */
   disconnect(): Promise<void>;
+  /**
+   * wallet: true also tells the wallet that this site disconnected. Only from a button the person pressed, never when a
+   * session expires or the wallet changed account.
+   */
+  disconnect(o: { wallet: boolean }): Promise<void>;
   /** The wallets found on the last connect() (or listWallets()). */
   wallets: WalletOption[];
   listWallets(): Promise<WalletOption[]>;
@@ -542,7 +549,9 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
     [fail, listWallets],
   );
 
-  const disconnect = useCallback(async () => {
+  // Often used straight as onClick, so what arrives may be a click event: only wallet: true counts.
+  const disconnect = useCallback(async (o?: { wallet?: unknown }) => {
+    if (o?.wallet === true) await tellWallet();
     const c = props.current;
     if (c.logoutUrl) await postJson(c.logoutUrl, {}).catch(() => {});
     if (state.walletId === 'bwalletx-pairing') await clearPairing();

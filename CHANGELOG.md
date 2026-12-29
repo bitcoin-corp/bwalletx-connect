@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.11 (not released yet)
+
+- **Works on pages that enforce Trusted Types** (`require-trusted-types-for 'script'`), with no policy needed. The sheets,
+  the buttons, the badge menu and the app shell are now drawn with DOM nodes and text, never with markup in a string. They
+  look the same. A page that enforces it should set `hosted: false`: adding a script by its address needs a policy (README,
+  "Page rules").
+- **`disconnect()`** for your own Disconnect button. It forgets a phone pairing and tells the bWalletX extension that this
+  site disconnected. A press on `<bwalletx-button>` and Disconnect in the `<bwalletx-signin>` badge menu use it. Call it only
+  when the person presses Disconnect. In a frame, the outer page has to call it (README, "Disconnect").
+- **`<bwalletx-button>`'s own `disconnect()` no longer tells the wallet**, unless it is given `{ wallet: true }`. It did in 0.9.10
+  and before, also when a site called it because a session ran out. A press on the button tells it, as always.
+  - Sites that load the hosted script (`connect.bwalletx.com/v0.9/connect.js`) get this by itself, with nothing to update.
+  - **If your own Disconnect button calls the element's `disconnect()`, change it to `disconnect({ wallet: true })`.** Leave it
+    plain where a session ran out.
+- React: `disconnect({ wallet: true })` also tells the wallet. Plain `disconnect()` still only ends the page's session.
+- **"Other wallets" on the Connect sheet is folded until it is pressed**, as it was meant to be. Pressed again, it folds. It is
+  open from the start when no bWalletX answered.
+- **The app shell checks a manifest's addresses**, when it draws them and again when they are pressed, also when the manifest was
+  set directly and never validated. Paths must be http(s) pages of your own site. A drawer item with any other path is left out
+  and a slot is greyed out. Icons must be `https:` or `data:image/` (or your own over http on localhost).
+- The avatar on `<bwalletx-signin>` must be `https:` or `data:image/`. Otherwise it is the one made from the key.
+- `markSvg`, `qrSvg` and the shell's `ICONS` still give markup, for pages that use them.
+
 ## 0.9.10 (29 Dec 2026)
 
 - **A payment whose sending is unclear is no longer reported as declined.** `pay`, `tip` and `buyToken` read

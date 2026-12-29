@@ -177,7 +177,7 @@ bWalletX is the default on our sites, and no other wallet may take the sign-in f
 3. **No bWalletX → the chooser, "Get bWalletX" first**, then what was detected. Another wallet is connected only when the user picks it, even when it is the only one.
 4. **No localhost probe on load.** "Use Metanet Desktop or another BRC-100 wallet" in the chooser (0.7.0; was "Desktop wallet") looks on localhost:3321 only when tapped, so Chrome's Local Network Access prompt follows a tap. `desktopOption()` (3321 / 3301) is still exported.
 
-`decideWallet(list, { chooser, picker, walletId, fastPath })` is the rule as a pure function; `runConnect`, `BwalletXProvider` and `<bwalletx-signin>` all use it. `chooseWallet(list)` is the sheet of ways (`pickWallet` is the 0.5.5 one, still exported): on a computer **Phone** (scan a QR), **Browser extension** (install it when absent), **Web wallet**, and **Desktop app** only when one answered (`discoverWallets({ probeLocal: true })`, opt-in: Chrome asks for local network access); on a phone **Open the bWalletX app**, **Web wallet**, **Get bWalletX**. The last way used on this device goes first (`rememberedConnectWay()`, localStorage). Other BRC-100 wallets sit under a quiet **Other wallets** link (`showOthers: true` opens them at once). If your site has its own chooser, call `decideWallet` first and show yours only when it answers `{ reason: 'chooser' }`:
+`decideWallet(list, { chooser, picker, walletId, fastPath })` is the rule as a pure function; `runConnect`, `BwalletXProvider` and `<bwalletx-signin>` all use it. `chooseWallet(list)` is the sheet of ways (`pickWallet` is the 0.5.5 one, still exported): on a computer **Phone** (scan a QR), **Browser extension** (install it when absent), **Web wallet**, and **Desktop app** only when one answered (`discoverWallets({ probeLocal: true })`, opt-in: Chrome asks for local network access); on a phone **Open the bWalletX app**, **Web wallet**, **Get bWalletX**. The last way used on this device goes first (`rememberedConnectWay()`, localStorage). Other BRC-100 wallets sit folded under a quiet **Other wallets** link, open from the start when no bWalletX answered (`showOthers: true` always opens them). If your site has its own chooser, call `decideWallet` first and show yours only when it answers `{ reason: 'chooser' }`:
 
 ```ts
 import { discoverWallets, decideWallet, chooseWallet, pairingModal } from '@bwalletx/connect';
@@ -441,6 +441,35 @@ It returns `{ identityKey, signature, nonce, method, wallet }`. Post the first t
 
 The pairing is saved under `bwalletx.connect.pairing.v1` in `localStorage` by default. It holds a random pairing key (not a wallet key), the wallet's pairing public key, the channel, and the message counters. To store it elsewhere, pass `storage` (anything with `getItem`, `setItem` and `removeItem`, sync or async). Pass `storage: null` to keep it in memory only.
 
+### Disconnect
+
+For your own Disconnect button (`<bwalletx-button>` and the badge menu of `<bwalletx-signin>` do this already):
+
+```ts
+import { disconnect } from '@bwalletx/connect'; // or window.bWalletXConnect.disconnect
+
+button.onclick = () => void disconnect();
+```
+
+It forgets the stored phone pairing, as `clearPairing()` does, and posts `{ type: 'bwallet:disconnect' }` to your page, which the bWalletX extension listens for. The extension then asks before your site can read the identity key again. What else the person allowed your site stays allowed until they remove it in bWalletX. If you hold a paired wallet, `wallet.forget()` tells the phone too. End your own session yourself.
+
+`<bwalletx-button>` has a `disconnect()` of its own. It clears the connection on the page and doesn't tell the wallet; `disconnect({ wallet: true })` does both. **If your own Disconnect button calls it, pass `{ wallet: true }`:**
+
+```js
+myButton.onclick = () => document.querySelector('bwalletx-button').disconnect({ wallet: true });
+```
+
+Up to 0.9.10 the plain call told the wallet too. Sites that load the hosted script (`connect.bwalletx.com/v0.9/connect.js`) get the new behaviour by itself, so change such a call even if you update nothing else. An older version ignores the option and tells the wallet, so it is safe to add now.
+
+In React, `disconnect()` from `useBwalletX()` ends the page's session and doesn't tell the wallet. `disconnect({ wallet: true })` does both. Use it only from a button the person pressed, never when a session expires:
+
+```tsx
+<button onClick={() => disconnect({ wallet: true })}>Disconnect</button>
+```
+
+- **Only when the person presses Disconnect.** Not when the wallet changed account, not when a session ran out, not on load.
+- **If your app runs in a frame, the page around it must call `disconnect()` itself.** The extension listens only to the page in the tab, so in a frame only the pairing is forgotten. The package never asks the outer page to do it: any frame could send such a message, and a stranger's frame could then sign people out of the site it sits in.
+
 ### Frame order
 
 The phone sends a plain `hello` and then, as soon as the user taps Connect, an encrypted `ready`. An async `onmessage` handler that is still deriving the key from `hello` when `ready` arrives drops `ready`, and pairing never finishes. This package handles frames one at a time in arrival order (`inOrder`). `test/pair.test.ts` reproduces the race.
@@ -493,13 +522,26 @@ Exports and types are unchanged. To opt out, use any one of these:
 pay. It never holds the visitor's wallet keys. [docs/HOSTED.md](docs/HOSTED.md) covers the design, the threat model
 and the release and canary flow.
 
+## Page rules (CSP and Trusted Types)
+
+Nothing here writes markup from a string, starts a worker or runs text as code. So a page can enforce Trusted Types and allow no policy at all:
+
+```
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:;
+  connect-src 'self' https://pay.bwallet.space wss://relay.bwallet.space; require-trusted-types-for 'script'; trusted-types 'none'
+```
+
+- **Set `hosted: false`** (`configureConnect({ hosted: false })`, or `<html data-bwalletx-hosted="off">`) and update through npm, or serve the script file yourself. The npm build adds the hosted script by its address, which needs a policy. If you leave it on, the browser refuses it, reports one violation, and your own copy runs.
+- `style-src` needs `'unsafe-inline'`, because the sheets and buttons carry their own styles.
+- `img-src` covers the pictures of wallets and accounts. Without it those are missing and everything else works.
+
 ## bApp shell
 
 `@bwalletx/connect/shell` gives every bApp the same 5-slot bar as the bWalletX dock: **Wallet · Exchange · (b) · Feed · Chat**, each scoped to your app. Your app's Home and sections live in a drawer opened from the app icon, top left. On the web the package draws the bar; inside bWalletX it hides it and the wallet's native dock drives your app instead.
 
 ![bApp shell at 390px](docs/screens/shell-390.png)
 
-1. Serve `/.well-known/bapp.json` (schema: [`schema/bapp.schema.json`](schema/bapp.schema.json), sample: [`examples/bapp.bmovies.json`](examples/bapp.bmovies.json)). All paths are same-origin; a slot you don't use is `"enabled": false` (shown greyed out, never hidden).
+1. Serve `/.well-known/bapp.json` (schema: [`schema/bapp.schema.json`](schema/bapp.schema.json), sample: [`examples/bapp.bmovies.json`](examples/bapp.bmovies.json)). All paths are same-origin (checked again when they are drawn and pressed: another address is left out of the drawer, and its slot is greyed out); a slot you don't use is `"enabled": false` (shown greyed out, never hidden).
 2. Add the elements:
 
 ```html
@@ -548,6 +590,7 @@ API: `validateManifest(json)` → `{ok, manifest, errors}`, `parseManifest`, `lo
 
 ```sh
 pnpm test        # unit tests: challenge/verify, frame order, reload, sign-in paths
+pnpm test:chrome # every screen in Chrome with Trusted Types enforced: CHROME=<path>, after pnpm build
 pnpm test:live   # pairs with a simulated phone over the real relay.bwallet.space
 ```
 
