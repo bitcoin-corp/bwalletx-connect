@@ -156,12 +156,16 @@ version's hash, and which version each channel may serve now. It asks for the ch
 | What it finds | What it says |
 |---|---|
 | A file that was never released, a channel on a version it wasn't given, a wrong content type, any redirect, a missing file, a wrong certificate, or a `channels.json` that names something else | **ALARM** (ends with 1) |
-| No answer, or 403, 408, 425, 429 or 5xx, after three tries | WARNING (ends with 3) |
+| An answer of an odd type or size, or one that can't be read without an error | **ALARM** too |
+| No answer, or 403, 408, 425, 429 or 5xx, after three tries, or not done in 6 minutes | WARNING (ends with 3), and after an hour it is told like an alarm |
 | A release that is in the list and isn't out yet | a note |
 
 A hosted file is the npm package's `dist/bwalletx-connect.global.js` with one line changed: the address of its source map (`served` in
 `build-hosted.mjs`). So its hash isn't npm's, and anybody can work it out from the npm package. The build gives the same bytes on
 every machine, which is why a release can be in the list before its tag exists.
+
+**Whoever controls the host must never be able to stop the alarm.** What is found is printed at once, nothing the host answers is trusted to have the right
+type or size or to end, and a check that crashes or never ends counts as an alarm.
 
 It runs in two places, so neither has to be trusted alone:
 

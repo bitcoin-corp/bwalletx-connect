@@ -2,7 +2,7 @@
 # The same check from a machine that isn't GitHub's, with a message to a person (docs/HOSTED.md, "The watcher"). For cron, every 15 minutes:
 #   ALERT_URL=<an ntfy topic's address> STATE_DIR=<a folder it may write> sh watch-hosted.sh
 # It needs Node 22 and check-hosted.mjs beside it. An alarm is sent at once, again when it changes, and every hour until it is over. Not being able to
-# check is sent quietly, once, after four times in a row. So is a change to the list itself: whoever could deploy could also try to change the list.
+# check is sent after four times in a row, and once a day from then on: somebody may be keeping the check out. So is a change to the list itself: whoever could deploy could also try to change the list.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 STATE_DIR=${STATE_DIR:-$HOME/.hosted-watch}
@@ -19,19 +19,19 @@ get() { cat "$STATE_DIR/$1" 2>/dev/null; }
 put() { printf '%s' "$2" >"$STATE_DIR/$1"; }
 
 report=$("$NODE" "$HERE/check-hosted.mjs" --host "$HOST" --list "$LIST" ${CHECK_ARGS:-} 2>&1); code=$?
-now=$(date +%s); print=$(printf '%s' "$report" | cksum | cut -d' ' -f1); was=$(get alarm); last=$(get sent)
+now=$(date +%s); report=$(printf '%s' "$report" | head -c 3500); print=$(printf '%s' "$report" | cksum | cut -d' ' -f1); was=$(get alarm); last=$(get sent)
 
 case $code in
-  1)
-    put missed 0
-    # Kept only once it was really sent, so a message that failed is tried again next time
-    if [ "$was" != "$print" ] || [ $((now - ${last:-0})) -ge 3600 ]; then send urgent 'ALARM: the hosted connect script' "$report" && put alarm "$print" && put sent "$now"; fi ;;
+  3|2)
+    missed=$(get missed); missed=$((${missed:-0} + 1)); put missed "$missed"
+    if [ $((missed % 96)) = 4 ]; then send high 'The hosted connect script could not be checked for an hour' "$report" || put missed $((missed - 1)); fi ;;
   0)
     put missed 0
     if [ -n "$was" ]; then send default 'The hosted connect script is as released again' "$report" && put alarm '' && put sent 0; fi ;;
-  *)
-    missed=$(($(get missed || echo 0) + 1)); put missed "$missed"
-    if [ "$missed" = 4 ]; then send low 'The hosted connect script could not be checked for an hour' "$report" || put missed 3; fi ;;
+  *) # 1, or it crashed: nothing the host answers may keep this quiet
+    put missed 0
+    # Kept only once it was really sent, so a message that failed is tried again next time
+    if [ "$was" != "$print" ] || [ $((now - ${last:-0})) -ge 3600 ]; then send urgent 'ALARM: the hosted connect script' "$report" && put alarm "$print" && put sent "$now"; fi ;;
 esac
 
 case $LIST in https:*) list=$(curl -fsS -m 15 "$LIST" 2>/dev/null) ;; *) list=$(cat "$LIST" 2>/dev/null) ;; esac

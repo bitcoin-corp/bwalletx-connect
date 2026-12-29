@@ -28,10 +28,15 @@ jobs:
       - name: The list of releases
         run: |
           node scripts/hosted-list.mjs version
+          git fetch --no-tags --depth=1 origin main
+          if git cat-file -e FETCH_HEAD:cdn/releases.json 2>/dev/null; then
+            git show FETCH_HEAD:cdn/releases.json > "$RUNNER_TEMP/releases.json"
+            node scripts/hosted-list.mjs kept --main "$RUNNER_TEMP/releases.json"
+          fi
           if [ -n "$(npm view "@bwalletx/connect@$(node -p "require('./package.json').version")" version 2>/dev/null)" ]; then
             echo "already on npm"
           else
-            node scripts/build-hosted.mjs && node scripts/hosted-list.mjs check --files-only
+            node scripts/build-hosted.mjs && node scripts/hosted-list.mjs check --files-only --branch-only
           fi
       # Every screen in the runner's own Chrome, on a page that enforces Trusted Types
       - run: CHROME="$(which google-chrome)" pnpm test:chrome
