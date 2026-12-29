@@ -1,0 +1,7 @@
+{
+  "url": "https://app.bwriterx.com/",
+  "connect": "#bwUser:has-text('Connect')",
+  "connected": "#bwUser:has-text('bWalletX 0')",
+  "disconnect": "#bwUser",
+  "ask": "fetch('/api/writer/me').then((r) => r.json()).then((me) => bwWallet.chainPublicKey(me.identityKey, 'conformance'))"
+}
