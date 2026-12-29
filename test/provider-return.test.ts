@@ -605,4 +605,24 @@ describe('another account is opened in the wallet', () => {
       await expect(call()).rejects.toMatchObject(nothingSent);
     expect(createAction).toHaveBeenCalledTimes(1);
   });
+
+  it('Disconnect: nothing pays from that moment on, also while the site is still ending its session', async () => {
+    const createAction = vi.fn(async () => ({ txid: '00'.repeat(32) }));
+    const wallet = { isAuthenticated: async () => ({ authenticated: true }), getPublicKey: async () => ({ publicKey: `02${'a'.repeat(64)}` }), createAction } as never;
+    const { seen } = page({ challengeUrl: undefined, verifyUrl: undefined, extraWallets: [brc100Option(wallet, { id: 'w', name: 'W' })] });
+    await until(() => seen.now);
+    await seen.now.connect({ walletId: 'w' });
+    await until(() => seen.now.wallet);
+    const held = seen.now.wallet!;
+    let through = () => {};
+    vi.stubGlobal('fetch', () => new Promise((r) => (through = () => r(new Response('{}')))));
+    const gone = seen.now.disconnect();
+    await expect((async () => seen.now.pay({ to: PrivateKey.fromRandom().toAddress(), sats: 1 }))()).rejects.toThrow('Connect a wallet first');
+    await expect(held.createAction({ description: 'x' })).rejects.toMatchObject(nothingSent);
+    through();
+    await gone;
+    await until(() => seen.now.status === 'idle');
+    expect(seen.now.wallet).toBeNull();
+    expect(createAction).not.toHaveBeenCalled();
+  });
 });

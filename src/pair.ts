@@ -4,7 +4,7 @@ import { promptWhile, type OpenPrompt, type SameDevice } from './open-prompt.js'
 import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
 import { ANOTHER_WALLET } from './codes.js';
-import { askAccount, asksItself, forgetAccounts, isSpend, notedAccount } from './same-account.js';
+import { ASK_TIMES, askAccount, asksItself, CONFIRMED_MS, connectedAs, isSpend, notedAccount, tooSlow, type Asked } from './same-account.js';
 import { Tabs, type Answer, type Handed } from './tabs.js';
 import {
   DEFAULT_RELAY,
@@ -238,8 +238,6 @@ const maybeSent = (why: string) =>
 /** It never left: said in so many words of a call that acts, since the caller has to know. */
 const notSent = (action: string, e: Error): Error =>
   safeToResend(action) ? e : Object.assign(new Error(e.message), { code: (e as { code?: unknown }).code, maybeSent: false });
-/** How long an account that was confirmed counts for a payment that couldn't go yet. After that it is asked again. */
-const CONFIRMED_MS = 10_000;
 /** A payment that waited longer than that, and hasn't been sent. Never seen outside `Link.spend`. */
 class Unconfirmed extends Error {}
 
@@ -570,8 +568,8 @@ type Waiting = {
   by: number;
   /** A payment: until when, and on which connection keys, the account that was confirmed for it counts. */
   confirmed?: { until: number; sealer: Sealer };
-  /** The question which account is open. ⚠ Its answer never changes who this pairing is known to be with. */
-  check?: boolean;
+  /** The question which account is open, and when it first went. ⚠ Its answer never changes who this page is connected as. */
+  check?: Asked & { gone?: boolean };
 };
 /** Nobody has sent it, and nobody is about to. */
 const untouched = (w: Waiting) => !w.sent && !w.handed;
@@ -746,6 +744,7 @@ class Link {
   private async throughOther(id: string, w: Waiting): Promise<boolean> {
     if (!untouched(w)) return true;
     w.handed = true;
+    this.goes(w);
     const how = await this.tabs.hand({ id, action: w.action, params: w.params, by: w.by });
     w.handed = false;
     // 'unknown': it may have gone. A read is simply asked again.
@@ -818,7 +817,12 @@ class Link {
     if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
     else {
       const asked = w.params as { identityKey?: unknown } | null;
-      if (!w.check && w.action === 'getPublicKey' && asked?.identityKey === true) this.knownAs((msg.result as { publicKey?: unknown } | null)?.publicKey);
+      // ⚠ Only while nobody is known. After that only a sign-in that was checked, or connecting again, changes who it is:
+      // the site may ask for the key at any time, and would pay from whichever account is open then.
+      if (!w.check && w.action === 'getPublicKey' && asked?.identityKey === true && (this.again || !this.p.id)) {
+        this.again = false;
+        this.knownAs((msg.result as { publicKey?: unknown } | null)?.publicKey);
+      }
       w.resolve(msg.result);
     }
     return true;
@@ -829,6 +833,10 @@ class Link {
     clearTimeout(w.timer);
     this.waiting.delete(id);
     w.reject(mayHaveActed(w) ? maybeSent(e.message) : e instanceof Unconfirmed ? e : notSent(w.action, e));
+  }
+  /** The question about the account goes now. The first time counts: the wallet may answer that one. */
+  private goes(w: Waiting) {
+    if (w.check && !w.check.gone) Object.assign(w.check, { at: Date.now(), gone: true });
   }
   /** A payment that hasn't gone, and whose account was confirmed too long ago, or on another pairing: not like this. */
   private dropLate(id: string, w: Waiting): boolean {
@@ -857,7 +865,12 @@ class Link {
   private moved = false;
   private fromConnect = () => this.signedIn?.identityKey ?? this.extras.identityKey;
   /** Who this page is connected as. */
-  private expects = () => (this.handle && notedAccount(this.handle)) ?? this.p.id ?? this.fromConnect();
+  private expects = (): string | null | undefined => {
+    const noted = this.handle ? notedAccount(this.handle) : undefined;
+    return noted !== undefined ? noted : (this.p.id ?? this.fromConnect());
+  };
+  /** The person is connecting again with this pairing: the next account the wallet names is who they connect as. */
+  again = false;
 
   private async ensure() {
     if (this.forgotten || this.leaving) throw removed();
@@ -1200,6 +1213,7 @@ class Link {
       if (this.sealer !== sealer) throw new Error('Another pairing now'); // sealed for the old one: it goes again
       const ws = this.ws;
       if (!ws || ws.readyState !== OPEN) throw new Error('Not connected to the bWalletX pairing service');
+      this.goes(w);
       ws.send(JSON.stringify(frame));
       w.sent = true;
     });
@@ -1223,22 +1237,25 @@ class Link {
    * go at once, that is asked again first. ⚠ Asked of the wallet itself, never answered from what this page remembers.
    */
   private async spend(action: string, params: unknown): Promise<unknown> {
-    for (;;) {
+    for (let n = 0; n < ASK_TIMES; n++) {
       const expected = this.expects();
-      if (!expected) return this.start(action, params); // the page never learned who it is with: nothing to compare
+      // The pairing is gone, which `start` says; or the page never learned who it is with: nothing to compare.
+      if (this.forgotten || this.leaving || expected === undefined) return this.start(action, params);
+      let at: number;
       try {
-        await askAccount(() => this.start('getPublicKey', { identityKey: true }, { check: true }) as Promise<{ publicKey: string }>, expected, this.timeoutMs + 1000);
+        at = await askAccount((check) => this.start('getPublicKey', { identityKey: true }, { check }) as Promise<{ publicKey: string }>, expected, this.timeoutMs + 1000);
         this.moved = false;
       } catch (e) {
         if (isAnother(e)) this.moved = true;
         throw e;
       }
       try {
-        return await this.start(action, params, { confirmed: { until: Date.now() + CONFIRMED_MS, sealer: this.sealer } });
+        return await this.start(action, params, { confirmed: { until: at + CONFIRMED_MS, sealer: this.sealer } });
       } catch (e) {
         if (!(e instanceof Unconfirmed)) throw e;
       }
     }
+    throw tooSlow();
   }
 
   private async start(action: string, params: unknown, how: Pick<Waiting, 'confirmed' | 'check'> = {}): Promise<unknown> {
@@ -1252,7 +1269,7 @@ class Link {
       }, this.timeoutMs);
       this.waiting.set(id, { resolve, reject, timer, action, params, sent: false, by: Date.now() + this.timeoutMs, ...how });
     });
-    const late = how.confirmed && setTimeout(() => this.waiting.has(id) && this.dropLate(id, this.waiting.get(id)!), CONFIRMED_MS + 1);
+    const late = how.confirmed && setTimeout(() => this.waiting.has(id) && this.dropLate(id, this.waiting.get(id)!), how.confirmed.until - Date.now() + 1);
     this.tries = 0;
     this.listen();
     const heard = () => (clearTimeout(late), this.listen());
@@ -1961,7 +1978,6 @@ export async function resumeConnect(opts: ResumeConnectOptions = {}): Promise<Re
 export async function endResume(): Promise<boolean> {
   const { back, verified } = onePage;
   onePage.outs++;
-  forgetAccounts();
   Object.assign(onePage, { hash: '', back: null, verified: null });
   void back?.then((r) => (r && r !== 'unfinished' ? r.wallet.forget() : undefined)).catch(() => {});
   if (!verified) return false;
@@ -1995,6 +2011,12 @@ const linkOf = new WeakMap<object, Link>();
 /** A signature of this wallet was accepted for this identity. Nothing when it isn't a paired one. */
 export function provedIdentity(wallet: unknown, identityKey: string): void {
   if (wallet && typeof wallet === 'object') linkOf.get(wallet)?.knownAs(identityKey);
+}
+
+/** The person connects again, with a pairing from before: whichever account the wallet names now is theirs. */
+export function connectingAgain(wallet: object): void {
+  const link = linkOf.get(wallet);
+  if (link) link.again = true;
 }
 
 const tellOthers = () => {
@@ -2032,6 +2054,7 @@ export function onAnotherWallet(fn: () => void): () => void {
 export function leavePairing(): { left: Promise<void>; posted: Promise<boolean> } {
   const { channel, wallet, id } = onePage.uses;
   onePage.uses = { channel: null, wallet: null };
+  connectedAs(wallet, null); // only this one: another wallet on the page keeps its account
   const posted = endResume();
   const left = (async () => {
     await wallet?.forget();

@@ -12,12 +12,16 @@ export const isSpend = (action: string) => SPENDS.has(action);
 
 /** How long a wallet that doesn't answer is waited for: it may have to be unlocked first. */
 export const ACCOUNT_ANSWER_MS = 120_000;
+/** How long an answer counts, from just before the question went. After that the person may have changed account. */
+export const CONFIRMED_MS = 10_000;
+/** How often it is asked for one payment, when the answers take longer than that. */
+export const ASK_TIMES = 3;
 
 interface Accounts {
-  /** Who the page is connected as, for each wallet. */
-  keys: WeakMap<object, string>;
+  /** Who the page is connected as, for each wallet. null: it was connected, and isn't any more. */
+  keys: WeakMap<object, string | null>;
   /** Wallets that ask before they spend, by themselves, and whom they expect. */
-  selves: WeakMap<object, () => string | undefined>;
+  selves: WeakMap<object, () => string | null | undefined>;
   /** What `guarded` made for a wallet, and the other way round. */
   made: WeakMap<object, WalletInterface>;
   from: WeakMap<object, object>;
@@ -36,29 +40,46 @@ const rawOf = (w: object) => page.from.get(w) ?? w;
 /**
  * The page is connected as this account, with this wallet: only it may pay from now on. The sign-in functions, the provider
  * and the wallet options do this. Call it when you show an account that you got in another way (your own session, say).
- * null: nobody is connected with it any more.
+ * null: disconnected. This wallet then doesn't pay for the page until somebody is connected with it again.
  */
 export function connectedAs(wallet: object | null | undefined, identityKey: string | null | undefined): void {
   if (!wallet) return;
   const key = keyOf(identityKey);
   if (key) page.keys.set(rawOf(wallet), key);
-  else if (identityKey === null) page.keys.delete(rawOf(wallet));
+  else if (identityKey === null) page.keys.set(rawOf(wallet), null);
 }
 /** Set by `connectedAs` for this wallet. */
-export const notedAccount = (wallet: object): string | undefined => page.keys.get(rawOf(wallet));
+export const notedAccount = (wallet: object): string | null | undefined => page.keys.get(rawOf(wallet));
 /** Who the page is connected as with this wallet, when it is known. */
-export const connectedAccount = (wallet: object): string | undefined => notedAccount(wallet) ?? page.selves.get(wallet)?.();
-/** Signed out: nobody is connected with any wallet. */
-export function forgetAccounts(): void {
-  page.keys = new WeakMap();
-}
+export const connectedAccount = (wallet: object): string | null | undefined => notedAccount(wallet) ?? page.selves.get(wallet)?.();
 /** This wallet asks by itself before it spends (a paired one). */
-export const asksItself = (wallet: object, expects: () => string | undefined) => void page.selves.set(wallet, expects);
+export const asksItself = (wallet: object, expects: () => string | null | undefined) => void page.selves.set(wallet, expects);
 
 const codeOf = (e: unknown) => (e as { code?: string | number } | null)?.code;
 
-/** Ask who is open, and stop unless it is `expected`. Whatever it throws says `maybeSent: false`: nothing was asked for yet. */
-export async function askAccount(ask: () => Promise<{ publicKey: string }>, expected: string, ms = ACCOUNT_ANSWER_MS): Promise<void> {
+const stopped = (why: string, code: string | number, cause?: unknown) => Object.assign(new Error(why), { code, maybeSent: false, ...(cause !== undefined && { cause }) });
+/** Too slow, each time: the person may have changed account since. */
+export const tooSlow = () => stopped('Your wallet took too long to confirm which account is open, so nothing was sent. Open it and try again.', 'ACCOUNT_NOT_CONFIRMED');
+
+/** When a question went: `ask` puts a later time there when it had to wait before it could go. */
+export interface Asked {
+  at: number;
+}
+/**
+ * Ask who is open, and stop unless it is `expected`. Resolves with when the question went that was answered in time: what it
+ * said counts from then, not from the answer. Whatever it throws says `maybeSent: false`: no payment was asked for yet.
+ */
+export async function askAccount(ask: (asked: Asked) => Promise<{ publicKey: string }>, expected: string | null, ms = ACCOUNT_ANSWER_MS): Promise<number> {
+  if (expected === null) throw stopped('This page isn’t connected with this wallet any more, so nothing was sent. Connect again.', ANOTHER_WALLET);
+  for (let n = 0; n < ASK_TIMES; n++) {
+    const asked = { at: Date.now() };
+    await askOnce(() => ask(asked), expected, ms);
+    if (Date.now() - asked.at < CONFIRMED_MS) return asked.at;
+  }
+  throw tooSlow();
+}
+
+async function askOnce(ask: () => Promise<{ publicKey: string }>, expected: string, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let open: string | undefined;
   try {
@@ -69,30 +90,23 @@ export async function askAccount(ask: () => Promise<{ publicKey: string }>, expe
     if (!open) throw new Error('it gave no identity key');
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    throw Object.assign(new Error(`Your wallet didn’t confirm which account is open, so nothing was sent: ${why}`), {
-      code: codeOf(e) ?? 'ACCOUNT_NOT_CONFIRMED',
-      maybeSent: false,
-      cause: e,
-    });
+    throw stopped(`Your wallet didn’t confirm which account is open, so nothing was sent: ${why}`, codeOf(e) ?? 'ACCOUNT_NOT_CONFIRMED', e);
   } finally {
     clearTimeout(timer);
   }
   if (open !== expected.toLowerCase())
-    throw Object.assign(new Error('Another account is open in your wallet than the one connected here, so nothing was sent. Change back to it, or connect again.'), {
-      code: ANOTHER_WALLET,
-      maybeSent: false,
-    });
+    throw stopped('Another account is open in your wallet than the one connected here, so nothing was sent. Change back to it, or connect again.', ANOTHER_WALLET);
 }
 
 /**
  * Call this right before your own `wallet.createAction` or `signAction`, on a wallet you hold yourself. Rejects with code
- * ANOTHER_WALLET when another account is open than the one the page is connected as. `pay`, `tip`, `buyToken`, a paired
- * wallet and the provider's wallet do it by themselves; for those, and when nobody is connected, it does nothing.
+ * ANOTHER_WALLET when another account is open than the one the page is connected as, or when it was disconnected. `pay`, `tip`, `buyToken`, a paired
+ * wallet and the provider's wallet do it by themselves; for those, and when nobody was ever connected with it, it does nothing.
  */
 export async function confirmAccount(wallet: Pick<Brc100Wallet, 'getPublicKey'>): Promise<void> {
   if (page.selves.has(wallet)) return;
   const expected = notedAccount(wallet);
-  if (expected) await askAccount(() => wallet.getPublicKey({ identityKey: true }), expected);
+  if (expected !== undefined) await askAccount(() => wallet.getPublicKey({ identityKey: true }), expected);
 }
 
 /** The same wallet, which confirms the account before it spends. One for each wallet, so it can be compared. */

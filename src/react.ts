@@ -362,7 +362,7 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   const become = useCallback((next: BwalletXState, pays: ConnectedWallet['payer'] = null) => {
     // ⚠ And the wallet is told whose it has to be: the person can change account in it at any time.
     if (next.wallet) {
-      connectedAs(next.wallet, next.identityKey);
+      if (next.identityKey) connectedAs(next.wallet, next.identityKey);
       const own = guarded(next.wallet);
       if (pays === next.wallet) pays = own;
       next = { ...next, wallet: own };
@@ -599,16 +599,23 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
     const c = props.current;
     const out = async () => (c.logoutUrl ? await postJson(c.logoutUrl, {}).catch(() => {}) : undefined);
     // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
+    // A Disconnect means "don't connect me automatically": the remembered wallet goes too.
+    if (c.rememberChoice !== false) forgetWalletChoice();
+    // ⚠ First of all nobody is here and nothing pays: what follows takes a moment.
+    const over = () => {
+      silentRun.current++;
+      shown.current = null;
+      after.current.end();
+      connectedAs(stateRef.current.wallet, null);
+      become(nobody());
+    };
+    over();
     // Whatever is on screen, the pairing this page uses ends too.
     const { left, posted } = leavePairing();
     void posted.then((yes) => (yes ? out() : undefined));
     await Promise.all([out(), left]);
-    // A Disconnect means "don't connect me automatically": the remembered wallet goes too.
-    if (c.rememberChoice !== false) forgetWalletChoice();
-    silentRun.current++;
-    shown.current = null;
-    after.current.end();
-    become(nobody());
+    // The session may have been read meanwhile, from before it ended. A new connect stays.
+    if (statusNow.current !== 'connecting' && !stateRef.current.walletId) over();
   }, [become, nobody]);
 
   const switchToBwalletX = useCallback(() => connect({ bwalletx: true }), [connect]);

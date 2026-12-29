@@ -33,7 +33,9 @@
   stops with code `ANOTHER_WALLET` when that isn't the account the page is connected as. It also stops when the wallet
   doesn't answer that question. This covers `pay`, `tip`, `buyToken`, and `createAction` and `signAction` on a paired wallet
   and on the provider's wallet. For a wallet object of your own there are `confirmAccount(wallet)` and
-  `connectedAs(wallet, identityKey)`.
+  `connectedAs(wallet, identityKey)`. Once an account is known, only signing in or connecting again changes it. After
+  Disconnect that wallet doesn't pay until somebody connects with it again. An answer counts for 10 seconds from when the
+  question was sent.
 - **`maybeSent` is true only when a payment may have left.** One that stopped before it was sent says `maybeSent: false`, and
   so does a paired wallet's own `createAction` or `signAction` that ended without an answer.
 
@@ -42,6 +44,8 @@
 - Treat code `ANOTHER_WALLET` as disconnected: drop the wallet object and show signed out. After a payment you can also ask
   the person to change back to their account in the wallet and try again.
 - If you call `createAction` yourself on a wallet that isn't paired, call `confirmAccount(wallet)` right before it.
+- If you show whichever account the wallet names, without signing in or connecting, tell connect with
+  `connectedAs(wallet, identityKey)`. On your own Disconnect call `connectedAs(wallet, null)`.
 - On Disconnect call `wallet.forget()` alone, not `clearPairing()` as well: `forget()` removes only this tab's own pairing.
 - Set `configureConnect({ openPrompt: false })` if you draw your own "Open bWalletX" bar.
 

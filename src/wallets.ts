@@ -6,7 +6,7 @@
 import { connectedAs } from './same-account.js';
 import { WalletClient, type WalletInterface } from '@bsv/sdk';
 import { BWALLETX_RDNS, RDNS_EXTENSION, RDNS_MOBILE, isFramed, probeXdm } from './discover.js';
-import { pairBwalletX, restorePairing, type PairingOptions } from './pair.js';
+import { connectingAgain, pairBwalletX, restorePairing, type PairingOptions } from './pair.js';
 import type { PaySource } from './pay.js';
 import { waitIfLocked } from './signin.js';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
@@ -71,6 +71,7 @@ export interface ConnectOptions {
 async function brc100Connected(wallet: WalletInterface, o: Pick<WalletOption, 'id' | 'kind'>, c: ConnectOptions = {}): Promise<ConnectedWallet> {
   if (c.identity === false) return { wallet, payer: wallet, identityKey: null, optionId: o.id, kind: o.kind };
   await waitIfLocked(wallet);
+  connectingAgain(wallet);
   const { publicKey } = await wallet.getPublicKey({ identityKey: true });
   connectedAs(wallet, publicKey);
   return { wallet, payer: wallet, identityKey: publicKey, optionId: o.id, kind: o.kind };

@@ -2,8 +2,9 @@
 import { P2PKH, PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buyToken, pay, tip, PaymentError, type PayRequest } from '../src/pay';
-import { ACCOUNT_ANSWER_MS, confirmAccount, connectedAs, guarded } from '../src/same-account';
-import { signInAndVerify, signInWithBwalletX } from '../src/signin';
+import { ACCOUNT_ANSWER_MS, ASK_TIMES, CONFIRMED_MS, confirmAccount, connectedAs, guarded } from '../src/same-account';
+import { clearPairing, endResume } from '../src/pair';
+import { connectBwalletX, signInAndVerify, signInWithBwalletX } from '../src/signin';
 import { brc100Option } from '../src/wallets';
 import { memory, pairedHere, relayHere, until, wait } from './real-relay';
 
@@ -115,6 +116,42 @@ describe('a wallet in this browser', () => {
     await expect(pay(w.wallet, { to, sats: 5 })).resolves.toBeTruthy();
   });
 
+  it('disconnected: it doesn’t pay until somebody is connected again, and other wallets keep their account', async () => {
+    const [w, other] = [await connected(), await connected()];
+    const own = guarded(w.wallet);
+    await endResume();
+    await clearPairing();
+    for (const one of [w, other]) one.open(second);
+    for (const one of [w.wallet, own, other.wallet]) expect(await errorOf(pay(one, { to, sats: 5 }))).toMatchObject({ code: 'ANOTHER_WALLET' });
+    for (const one of [w, other]) one.open(first);
+    connectedAs(w.wallet, null);
+    for (const call of [() => pay(w.wallet, { to, sats: 5 }), () => own.createAction({ description: 'hello' }), () => confirmAccount(w.wallet)])
+      expect(await errorOf(call())).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    expect(w.createAction).not.toHaveBeenCalled();
+    await expect(pay(other.wallet, { to, sats: 5 })).resolves.toBeTruthy();
+    await brc100Option(w.wallet, { id: 'x', name: 'x' }).connect();
+    await expect(pay(own, { to, sats: 5 })).resolves.toBeTruthy();
+  });
+
+  it('a slow answer: asked again before it pays, and not for ever', async () => {
+    const w = await connected();
+    vi.useFakeTimers();
+    const slowly = () => new Promise<{ publicKey: string }>((r) => setTimeout(() => r({ publicKey: keyOf(first) }), CONFIRMED_MS + 1));
+    // The person changes account while the first answer is on its way.
+    w.identity.mockImplementationOnce(() => (w.open(second), slowly()));
+    const changed = errorOf(pay(w.wallet, { to, sats: 5 }));
+    await vi.advanceTimersByTimeAsync(CONFIRMED_MS * 2);
+    expect(await changed).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    w.open(first);
+    w.calls.length = 0;
+    w.identity.mockImplementation(slowly);
+    const never = errorOf(pay(w.wallet, { to, sats: 5 }));
+    await vi.advanceTimersByTimeAsync(CONFIRMED_MS * (ASK_TIMES + 2));
+    expect(await never).toMatchObject({ code: 'WALLET_ERROR', maybeSent: false });
+    expect(w.calls).toEqual(Array(ASK_TIMES).fill('identity'));
+    expect(w.createAction).not.toHaveBeenCalled();
+  });
+
   it('a page’s own calls: confirmAccount, or a wallet that does it by itself', async () => {
     const w = browserWallet();
     await confirmAccount(w.wallet); // nobody is connected: nothing to compare
@@ -168,6 +205,48 @@ describe('a paired wallet', () => {
     phone.open(first);
     await expect(pay(A, toKey)).resolves.toMatchObject({ remittance: { senderIdentityKey: keyOf(first) } });
   });
+
+  it('the page asks for the key while another account is open: that doesn’t change who pays', async () => {
+    const { A, phone, tab, stored } = await paired();
+    phone.open(second);
+    await expect(A.getPublicKey({ identityKey: true })).resolves.toEqual({ publicKey: keyOf(second) });
+    expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    const B = await tab();
+    wallets.push(B);
+    await B.getPublicKey({ identityKey: true });
+    expect(await errorOf(B.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    expect(stored()).toMatchObject({ id: keyOf(first) });
+    expect(phone.spends).toEqual([]);
+  });
+
+  it('…connecting again does', async () => {
+    const { A, phone, storage } = await paired();
+    phone.open(second);
+    await brc100Option(A, { id: 'x', name: 'x' }).connect();
+    await expect(A.createAction(x())).resolves.toBeTruthy();
+    A.close();
+    phone.open(first);
+    const { wallet } = await connectBwalletX({ pairing: { storage, socket: relay.siteSocket, onLink: () => {}, onCode: () => {} } });
+    wallets.push(wallet as never);
+    // The page hasn't asked who it is yet, and a payment's own question isn't that.
+    for (let i = 0; i < 2; i++) expect(await errorOf(wallet.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET' });
+    await wallet.getPublicKey({ identityKey: true });
+    await expect(wallet.createAction(x())).resolves.toBeTruthy();
+  });
+
+  it('a slow answer: asked again before it pays', async () => {
+    const slow: string[] = [];
+    const { A, phone, answer } = await paired({ slow });
+    slow.push('getPublicKey');
+    const e = errorOf(A.createAction(x()));
+    await until(() => phone.ids.length === 1);
+    await wait(CONFIRMED_MS + 100);
+    phone.open(second); // after the wallet looked, and before its answer came
+    slow.length = 0;
+    await answer(0, { publicKey: keyOf(first) });
+    expect(await e).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    expect(phone.requests).toEqual(['getPublicKey', 'getPublicKey']);
+  }, 20_000);
 
   it('…after the page was loaded again, and from a tab that sends through another one', async () => {
     const { A, phone, tab } = await paired();

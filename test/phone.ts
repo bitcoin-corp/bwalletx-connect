@@ -162,7 +162,7 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       if (opts.slow?.includes(m.action)) return;
       if (opts.refuse?.[m.action]) return ws.send(JSON.stringify(await state.sealer.seal({ t: 'res', id: m.id, error: opts.refuse[m.action] } as PairMessage)));
       // ProtoWallet has no createAction: answer a spend with a stand-in txid.
-      const result = m.action === 'createAction' ? { txid: '00'.repeat(32) } : await pw[m.action].call(pw, m.params);
+      const result = m.action === 'createAction' ? { txid: '00'.repeat(32) } : m.action === 'isAuthenticated' ? { authenticated: true } : await pw[m.action].call(pw, m.params);
       const res: PairMessage = { t: 'res', id: m.id, result };
       answers.set(m.id, res);
       ws.send(JSON.stringify(await state.sealer.seal(res)));

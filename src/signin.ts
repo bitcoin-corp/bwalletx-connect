@@ -1,6 +1,6 @@
 import { ProtoWallet, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import { discoverBwalletX, DEFAULT_DISCOVER_MS } from './discover.js';
-import { accepted, pairBwalletX, provedIdentity, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
+import { accepted, connectingAgain, pairBwalletX, provedIdentity, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
 import { loginMessageFor } from './protocol.js';
 import { connectedAs } from './same-account.js';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
@@ -97,12 +97,14 @@ export interface SignInResult {
 type OpenOptions = Pick<SignInOptions, 'wallet' | 'pairing' | 'reusePairing' | 'discoverMs' | 'onStatus'>;
 
 /** Find a wallet: extension or in-app browser first, then a stored pairing, then a new pairing. */
-export function connectBwalletX(opts: OpenOptions = {}): Promise<{ wallet: WalletInterface; method: SignInMethod }> {
-  return openWallet(opts);
+export async function connectBwalletX(opts: OpenOptions = {}): Promise<{ wallet: WalletInterface; method: SignInMethod }> {
+  const r = await openWallet(opts);
+  if (r.method === 'pairing') connectingAgain(r.wallet);
+  return r;
 }
 
 /** `login`: the sign-in to fold into a new pairing, asked for only when it comes to that. */
-async function openWallet(
+export async function openWallet(
   opts: OpenOptions,
   login?: () => Promise<PairingOptions['login']>,
 ): Promise<{ wallet: WalletInterface; method: SignInMethod }> {

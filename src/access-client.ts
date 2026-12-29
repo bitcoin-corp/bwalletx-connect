@@ -13,7 +13,7 @@ import {
   type AccessResponse,
   type HoldingProof,
 } from './access.js';
-import { connectBwalletX, type SignInOptions } from './signin.js';
+import { openWallet, type SignInOptions } from './signin.js';
 import type { Brc100Wallet } from './wallet-like.js';
 
 /** The challenge route's answer (createAccessChallenge). */
@@ -111,7 +111,7 @@ export async function proveHoldings(wallet: Brc100Wallet, challenge: string, tok
 export async function requestAccess(o: RequestAccessOptions): Promise<RequestAccessResult> {
   let wallet: WalletInterface;
   try {
-    ({ wallet } = await connectBwalletX({ wallet: o.wallet, pairing: o.pairing, discoverMs: o.discoverMs }));
+    ({ wallet } = await openWallet({ wallet: o.wallet, pairing: o.pairing, discoverMs: o.discoverMs }));
   } catch (e) {
     throw (e as { code?: string })?.code === 'NOT_FOUND' ? new AccessError('not_installed') : toAccessError(e);
   }
