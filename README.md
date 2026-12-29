@@ -295,7 +295,48 @@ SVG files, and an HTML/CSS version with no JavaScript, are in `assets/`. All var
 
 On a phone, "Sign in with bWalletX" opens the bWalletX app, which signs in on its Connect card and sends the user back
 to your site. Needs bWalletX 5.2.61+. The provider and `<bwalletx-signin>` do all of it with no extra setup: no keys,
-no new routes. `pairBwalletX` and `resumeReturnedPairing` are the parts.
+no new routes.
+
+### Your own button: one call for the way back
+
+The wallet sends the person back to the **root** of your site, usually in a **new tab**. Call this on every page load, on
+every page that may be the root:
+
+```ts
+import { resumeConnect } from '@bwalletx/connect';
+
+const back = await resumeConnect({ verify: (signIn) => post('/auth/bwalletx/verify', signIn) });
+if (back) show(back.identityKey, back.wallet); // connected
+```
+
+It takes the return off the address, finishes the pairing the first tab started, posts the sign-in to your verify route and
+then goes to the page they started on (`goBack: false` to stay). With nothing to finish it resolves `null` at once and
+doesn't touch the network. It runs once for each page load however often it is called, and every call gets the same answer.
+It rejects with code `RETURN_UNFINISHED` when the wallet couldn't be reached: ask the person to connect again.
+
+The first tab's own `connect` then ends with code `RETURNED_IN_ANOTHER_TAB`. Read your session again there; it isn't an
+error to show.
+
+### "Open bWalletX" while a request waits
+
+An app in the background can't show its approval, and only a tap can bring it to the front. So while a request waits for a
+wallet on the same phone, a small bar offers "Open bWalletX", and goes away with the answer.
+
+```ts
+import { configureConnect } from '@bwalletx/connect';
+
+configureConnect({ openPrompt: false });               // never
+configureConnect({ openPrompt: ({ href, label }) => {  // your own
+  const bar = showBar(href, label);
+  return () => bar.remove();                           // called when it is over
+} });
+```
+
+### Inside a frame
+
+A phone opens the app only from a link in the page itself. Connecting in a frame on a phone or tablet therefore stops
+before anything is shown, with code `TOP_PAGE_NEEDED`. Run connect in the top page and pass the result to the frame.
+Computers, and a QR code for another device (`pairingModal({ mode: 'qr' })`), work in a frame as before.
 
 **Load connect before any third-party script** (analytics, session replay, history sync). The wallet's return lands as
 `#bwx=ok&…`; connect removes it from the address bar the moment its module loads, and on every `hashchange`, so a
@@ -431,7 +472,8 @@ It returns `{ identityKey, signature, nonce, method, wallet }`. Post the first t
 | `discoverBwalletX(ms?)` | The same, plus `method` and `rdns`. |
 | `pairBwalletX({ onLink, onCode, storage?, signal?, socket?, origin?, relay? })` | Pair over the relay. Resolves with a wallet when the user taps Connect. |
 | `restorePairing({ storage? })` | The wallet from a stored pairing, or `null`. It connects on the first call. |
-| `clearPairing()` | Delete the stored pairing without telling the wallet. |
+| `resumeConnect({ verify?, goBack? })` | Finish connecting when the person comes back from the wallet on the same phone. See above. |
+| `clearPairing()` | Delete the stored pairing without telling the wallet. Call it when the person signs out. |
 | `wallet.close()` / `wallet.forget()` | On a paired wallet: close the socket, or unpair and delete it. |
 | `connectBwalletX(opts)` | The wallet-finding half of `signInWithBwalletX`. |
 | `renderButton(el, { onClick?, subtitle? })` | Draws the gold button into `el`. |
@@ -440,6 +482,12 @@ It returns `{ identityKey, signature, nonce, method, wallet }`. Post the first t
 ### Pairing storage
 
 The pairing is saved under `bwalletx.connect.pairing.v1` in `localStorage` by default. It holds a random pairing key (not a wallet key), the wallet's pairing public key, the channel, and the message counters. To store it elsewhere, pass `storage` (anything with `getItem`, `setItem` and `removeItem`, sync or async). Pass `storage: null` to keep it in memory only.
+
+### Several tabs
+
+Tabs with the same pairing share one connection. The tab that has it sends for the others and passes their answers back, so
+use the wallet from any tab, at the same time. A call that was sent and never answered fails with code `NO_ANSWER_MAYBE_SENT`: it may have
+happened: check before you ask for a payment again. It is never sent twice for you.
 
 ### Frame order
 

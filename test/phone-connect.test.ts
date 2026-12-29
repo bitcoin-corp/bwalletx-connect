@@ -304,6 +304,38 @@ describe('what the wallet can say, it says with Connect', () => {
     expect(s.phone.requests).toEqual([]);
   });
 
+  it('…but only a key it proves: another’s isn’t believed, and the wallet is asked', async () => {
+    const claims = PrivateKey.fromRandom().toPublicKey().toString();
+    for (const asleep of [true, false]) {
+      _resetResume();
+      const s = samePhone({ phone: { claims, manual: true } });
+      await until(() => s.phone?.sealer);
+      if (asleep) s.relay.kill([...s.relay.channels.keys()][0]!, 'site');
+      await s.phone.connect();
+      if (!asleep) await s.paired;
+      const r = (await resumeConnect({ ...back(s), goBack: false }))!;
+      expect(r.identityKey).toBeNull();
+      expect((await r.wallet.getPublicKey({ identityKey: true })).publicKey).toBe(s.root.toPublicKey().toString());
+    }
+  });
+
+  it('…also when it comes back to the tab that waits', async () => {
+    const theirs = PrivateKey.fromRandom().toPublicKey().toString();
+    for (const claims of [undefined, theirs]) {
+      const s = samePhone({ phone: { manual: true, claims }, hash: 'real' });
+      await until(() => s.phone?.sealer);
+      // The return is here before the relay says anything.
+      s.phone.ws!.send = () => {};
+      await s.phone.connect();
+      location.hash = s.phone.returnTo!.split('#')[1]!;
+      window.dispatchEvent(new Event('hashchange'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('pageshow'));
+      const w = await s.paired;
+      expect(w.identityKey).toBe(claims ? undefined : s.root.toPublicKey().toString());
+    }
+  });
+
   it('the first tab was asleep, or awake and done already: the new one is connected either way, once', async () => {
     for (const asleep of [true, false]) {
       _resetResume();

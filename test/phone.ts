@@ -42,6 +42,8 @@ export interface FakePhoneOptions {
   helloWcv?: boolean;
   /** The `nc` the readies name, instead of the real session claim's digest (a wallet the site must not believe). */
   wrongNc?: string;
+  /** The identity key it says is its own, instead of the one it signs with. */
+  claims?: string;
 }
 
 /**
@@ -93,7 +95,7 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       counterparty: 'anyone',
       data: Array.from(new TextEncoder().encode(message)),
     })) as { signature: number[] };
-    return { t: 'ready', ...(await v2Fields()), login: { k: root.toPublicKey().toString(), sig: Utils.toHex(signature) } };
+    return { t: 'ready', ...(await v2Fields()), login: { k: opts.claims ?? root.toPublicKey().toString(), sig: Utils.toHex(signature) } };
   };
   /** Seal the relay ready, then (folded) the fragment's ready with the signature, which gets the HIGHER seq. */
   const readyFrames = async () => {

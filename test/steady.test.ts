@@ -62,6 +62,23 @@ describe('two windows that both wait for an approval', () => {
     vi.restoreAllMocks();
   }, 15_000);
 
+  it('the connection drops while both wait: one of them has it again, and the other leaves it there', async () => {
+    const { phone, A, tab, answer } = await pairedHere(relay, { slowActions: true });
+    const B = mine(await tab());
+    mine(A);
+    const a = pay(A, 'a');
+    const b = pay(B, 'b');
+    await until(() => phone.ids.length === 2);
+    relay.site[0]!.ws.terminate();
+    await wait(7_000); // each has tried by now, and looked again
+    expect(relay.site.length).toBe(2);
+    expect(relay.site[1]!.closed).toBeUndefined();
+    await answer(phone.spends.indexOf('b'), { txid: 'for b' });
+    await answer(phone.spends.indexOf('a'), { txid: 'for a' });
+    await expect(a).resolves.toEqual({ txid: 'for a' });
+    await expect(b).resolves.toEqual({ txid: 'for b' });
+  }, 15_000);
+
   it('without a way to hear each other, they wait longer each time instead of taking turns every second', async () => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const { phone, A, tab } = await pairedHere(relay, { slowActions: true });

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Tabs of a site share one connection to the wallet.** One tab holds it and the others send through it, so an approval
+  reaches the tab that asked wherever it arrives. Reconnects back off from 1 to 30 seconds, and a tab keeps within the
+  relay's message limit.
+- **`resumeConnect({ verify })` finishes connecting when the person comes back from the wallet**, usually in a new tab at
+  the site's root. One call, safe on every page load, that does nothing when there is nothing to finish. The provider and
+  `<bwalletx-signin>` use it by themselves. `resumeReturnedPairing` works as before.
+- **On a phone, the sign-in is always part of the Connect approval**, so nothing is asked of a wallet that is already in
+  the background. A plain connect brings the identity key the same way.
+- **"Open bWalletX" is shown while a request waits for a wallet on the same phone**, and goes away with the answer. Turn it
+  off or draw your own with `openPrompt`.
+- **The link and QR are shown once the channel is open**, so a wallet that is quick to follow them can always join.
+  `onStart` says that a pairing has begun.
+- Connecting inside a frame on a phone stops at once with `TOP_PAGE_NEEDED`, because phones open the app only from the
+  page itself.
+- When a newer pairing is made in another tab, the older tab takes it up. Signing out also ends a sign-in that is still
+  being finished.
+- A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
 - **Calls made together reach the wallet in the order they were made.** Each message is numbered, encrypted and sent
   before the next one starts. One that fails, or takes too long, doesn't hold up the others.
 - **Two tabs of a site can use one pairing at the same time.** They share their message numbers, and an answer that
