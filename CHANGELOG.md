@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.10
+## 0.9.10 (29 Dec 2026)
 
 - **A payment whose sending is unclear is no longer reported as declined.** `pay`, `tip` and `buyToken` read
   the wallet's code before its words:
@@ -19,6 +19,7 @@
 - A paired wallet's own `createAction` and `signAction` carry `maybeSent` when the wallet's code says it.
 - **In the bWalletX app's own frame, errors keep the wallet's code and words.** They arrived as "Wallet operation failed"
   with code 1, so a No looked like a payment that may have been sent.
+  A site that checked the SDK's own error numbers (5, 6 or 7) there now sees the wallet's code instead.
 - A paired wallet's errors carry the wallet's `class`.
 - `isUserRejection`, `signInErrorText` and `requestAccess` read a refusal in the same way.
 
