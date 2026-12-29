@@ -269,6 +269,34 @@ describe('the hosted build announcing itself', () => {
   });
 });
 
+describe('inside the hosted copy', () => {
+  // The hosted copy is built from the same source, so its api holds functions made by viaHosted too.
+  it.each(['wait', 'now', 'peek'] as const)('its own functions run when the page chose it (%s)', (how) => {
+    configureConnect({ hosted: true });
+    startHosted();
+    const own = viaHosted('demo', () => 'own', how);
+    registerHostedCopy({ demo: own });
+    (globalThis as unknown as Record<symbol, { lock?: string }>)[Symbol.for(`bwalletx.connect.runtime.${CHANNEL}`)]!.lock = 'hosted';
+    expect(own()).toBe('own');
+  });
+
+  it('never chooses for the page, and never waits for itself to load', () => {
+    configureConnect({ hosted: true });
+    startHosted(); // still loading
+    const own = viaHosted('demo', () => 'own');
+    registerHostedCopy({ demo: own });
+    expect(own()).toBe('own');
+    expect(connectRuntime()).toMatchObject({ using: undefined, load: 'loading' });
+  });
+
+  it('runs its own functions, not those of a newer copy that arrived later', () => {
+    const own = viaHosted('demo', () => 'own', 'now');
+    registerHostedCopy({ demo: own });
+    w[HOSTED_GLOBAL] = { version: newer(), channel: CHANNEL, api: { demo: () => 'later' } };
+    expect(own()).toBe('own');
+  });
+});
+
 describe('errors from the hosted copy', () => {
   it('still pass instanceof', () => {
     class Other extends Error {}

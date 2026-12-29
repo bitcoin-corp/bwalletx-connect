@@ -39,6 +39,15 @@ importers:
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
+      connect-0.9.6:
+        specifier: npm:@bwalletx/connect@0.9.6
+        version: '@bwalletx/connect@0.9.6(next@16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)'
+      connect-0.9.7:
+        specifier: npm:@bwalletx/connect@0.9.7
+        version: '@bwalletx/connect@0.9.7(next@16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)'
+      connect-0.9.8:
+        specifier: npm:@bwalletx/connect@0.9.8
+        version: '@bwalletx/connect@0.9.8(next@16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)'
       eslint:
         specifier: ^9.39.5
         version: 9.39.5(supports-color@7.2.0)
@@ -83,6 +92,42 @@ packages:
   '@bsv/sdk@4.1.1':
     resolution: {integrity: sha512-s/ComOkwz/Z8pyC2JOJUqazSwNNNJIxgb+UuULfsuTcJKzw3DUoXYA5HLzN7Bj+nYILUGAqc1CSwSMF7g22ZSw==}
     engines: {node: '>=22'}
+
+  '@bwalletx/connect@0.9.6':
+    resolution: {integrity: sha512-1mQvklrIECgwGX5tvRIALFt/7Atm/jlyrnT6qUOC/5t1cpV126rCpEYWonDeZw9XdsgaKcXPXVT+lzBLg/SCIQ==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      next: '>=14'
+      react: '>=18'
+    peerDependenciesMeta:
+      next:
+        optional: true
+      react:
+        optional: true
+
+  '@bwalletx/connect@0.9.7':
+    resolution: {integrity: sha512-EpaHouYTr5AEzq4j4rz/FYjY9dBbh8/pBSb9vRemKyGyparIQO3XDfUj1zdRIa5MePyAJP7u7L7pADGGZBeIbw==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      next: '>=14'
+      react: '>=18'
+    peerDependenciesMeta:
+      next:
+        optional: true
+      react:
+        optional: true
+
+  '@bwalletx/connect@0.9.8':
+    resolution: {integrity: sha512-tFwNBNG28coZMK/+yHm86Ee0B2+Lyh7VNU1XgSkBL4tSvRRFD95186FCGEVGXMrqahOBSbU3R99u091Oi7jxWQ==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      next: '>=14'
+      react: '>=18'
+    peerDependenciesMeta:
+      next:
+        optional: true
+      react:
+        optional: true
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -1704,6 +1749,30 @@ snapshots:
   '@bsv/sdk@4.0.1': {}
 
   '@bsv/sdk@4.1.1': {}
+
+  '@bwalletx/connect@0.9.6(next@16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)':
+    dependencies:
+      '@bsv/sdk': 4.1.1
+      qrcode-generator: 1.5.2
+    optionalDependencies:
+      next: 16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      react: 19.3.0
+
+  '@bwalletx/connect@0.9.7(next@16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)':
+    dependencies:
+      '@bsv/sdk': 4.1.1
+      qrcode-generator: 1.5.2
+    optionalDependencies:
+      next: 16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      react: 19.3.0
+
+  '@bwalletx/connect@0.9.8(next@16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)':
+    dependencies:
+      '@bsv/sdk': 4.1.1
+      qrcode-generator: 1.5.2
+    optionalDependencies:
+      next: 16.4.0(@types/node@26.6.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      react: 19.3.0
 
   '@emnapi/runtime@1.11.3':
     dependencies:

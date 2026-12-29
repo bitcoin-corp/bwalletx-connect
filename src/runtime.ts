@@ -211,6 +211,9 @@ function hostedFn<F>(name: string): F | undefined {
 export function viaHosted<F extends (...args: any[]) => any>(name: string, bundled: F, how: 'wait' | 'now' | 'peek' = 'wait'): F {
   const pick = (lock: Lock): F => (lock === 'hosted' ? hostedFn<F>(name) ?? bundled : bundled);
   return function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
+    // The hosted copy always runs its own flow. The page's choice is for the npm builds to make: "hosted" means this copy
+    // here, so following it from here would lead straight back to this function.
+    if (selfHosted) return bundled.apply(this, args) as ReturnType<F>;
     const s = page();
     if (how === 'peek') return pick(s.lock ?? (usable() ? 'hosted' : 'bundled')).apply(this, args);
     if (how === 'wait' && !s.lock) {
