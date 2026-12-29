@@ -152,11 +152,14 @@ wallet and the wallet `BwalletXProvider` gives you do this, also for your own `c
   (an option's `connect()`, or `connectBwalletX` when you ask for the key right after it) and `connectedAs` do.
 - After Disconnect that wallet doesn't pay for the page until somebody connects with it again. For your own Disconnect call
   `connectedAs(wallet, null)`. Other wallets on the page aren't affected.
-- An answer counts for 10 seconds from when the question was sent. A slower one is asked for again, 3 times in all.
+- An answer counts for 10 seconds from when the question was sent, or 2 minutes when a paired wallet is used on a phone or
+  tablet. A slower one is asked for again, 3 times in all.
 - A HandCash payer has no identity key to ask for, so this doesn't apply to it.
-- On a phone, a payment is now two messages to the wallet. If the browser stops the page while the wallet is in front, the
-  payment goes out when the person is back on the page, and they open the wallet once more to approve it. When that took
-  longer than the 10 seconds, the account is asked for again first.
+- **On one phone, a payment can take two trips to the wallet.** The site and a paired wallet are on the same phone, and only
+  one of them is in front. The person taps "Open bWalletX" and the wallet says which account is open: there is nothing to
+  approve yet. They go back to the site, the payment goes out, and they open the wallet again to approve it. They have
+  2 minutes for the first trip. After that the question fails and nothing was sent. When the phone keeps the page running in
+  the background, one trip can be enough.
 
 **Verify payments on your server.** A txid or BEEF that comes back to the page is only what the page was told: a
 browser extension, a modified page or (before 0.5.2) a parent frame posing as the wallet can return a fake one.

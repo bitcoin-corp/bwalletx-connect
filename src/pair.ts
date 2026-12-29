@@ -4,7 +4,7 @@ import { promptWhile, type OpenPrompt, type SameDevice } from './open-prompt.js'
 import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
 import { ANOTHER_WALLET } from './codes.js';
-import { ASK_TIMES, askAccount, asksItself, CONFIRMED_MS, connectedAs, isSpend, notedAccount, stillAs, tooSlow, type Asked } from './same-account.js';
+import { ASK_TIMES, askAccount, asksItself, CONFIRMED_MS, CONFIRMED_SAME_PHONE_MS, connectedAs, isSpend, notedAccount, stillAs, tooSlow, type Asked } from './same-account.js';
 import { Tabs, type Answer, type Handed } from './tabs.js';
 import {
   DEFAULT_RELAY,
@@ -1265,20 +1265,22 @@ class Link {
    * go at once, that is asked again first. ⚠ Asked of the wallet itself, never answered from what this page remembers.
    */
   private async spend(action: string, params: unknown): Promise<unknown> {
+    // A pairing from before this was kept (`sd`) counts as this phone's own on a phone.
+    const counts = this.p.sd || isTouchDevice() ? CONFIRMED_SAME_PHONE_MS : CONFIRMED_MS;
     for (let n = 0; n < ASK_TIMES; n++) {
       const expected = this.expects();
       // The pairing is gone, which `start` says; or the page never learned who it is with: nothing to compare.
       if (this.forgotten || this.leaving || expected === undefined) return this.start(action, params);
       let at: number;
       try {
-        at = await askAccount((check) => this.start('getPublicKey', { identityKey: true }, { check }) as Promise<{ publicKey: string }>, expected, this.expects, this.timeoutMs + 1000);
+        at = await askAccount((check) => this.start('getPublicKey', { identityKey: true }, { check }) as Promise<{ publicKey: string }>, expected, this.expects, this.timeoutMs + 1000, counts);
         this.moved = false;
       } catch (e) {
         if (isAnother(e)) this.moved = true;
         throw e;
       }
       try {
-        return await this.start(action, params, { confirmed: { as: expected!, until: at + CONFIRMED_MS, sealer: this.sealer } });
+        return await this.start(action, params, { confirmed: { as: expected!, until: at + counts, sealer: this.sealer } });
       } catch (e) {
         if (!(e instanceof Unconfirmed)) throw e;
       }

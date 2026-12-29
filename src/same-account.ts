@@ -14,6 +14,8 @@ export const isSpend = (action: string) => SPENDS.has(action);
 export const ACCOUNT_ANSWER_MS = 120_000;
 /** How long an answer counts, from just before the question went. After that the person may have changed account. */
 export const CONFIRMED_MS = 10_000;
+/** The same for a wallet on this phone: the person has to go there, answer, and come back before the payment can go. */
+export const CONFIRMED_SAME_PHONE_MS = 120_000;
 /** How often it is asked for one payment, when the answers take longer than that. */
 export const ASK_TIMES = 3;
 
@@ -76,13 +78,13 @@ export function stillAs(expected: string, expects: Expects): void {
  * Ask who is open, and stop unless it is `expected`. Resolves with when the question went that was answered in time: what it
  * said counts from then, not from the answer. Whatever it throws says `maybeSent: false`: no payment was asked for yet.
  */
-export async function askAccount(ask: (asked: Asked) => Promise<{ publicKey: string }>, expected: string | null, expects: Expects, ms = ACCOUNT_ANSWER_MS): Promise<number> {
+export async function askAccount(ask: (asked: Asked) => Promise<{ publicKey: string }>, expected: string | null, expects: Expects, ms = ACCOUNT_ANSWER_MS, counts = CONFIRMED_MS): Promise<number> {
   if (expected === null) throw stopped('This page isn’t connected with this wallet any more, so nothing was sent. Connect again.', ANOTHER_WALLET);
   for (let n = 0; n < ASK_TIMES; n++) {
     const asked = { at: Date.now() };
     await askOnce(() => ask(asked), expected, ms);
     stillAs(expected, expects);
-    if (Date.now() - asked.at < CONFIRMED_MS) return asked.at;
+    if (Date.now() - asked.at < counts) return asked.at;
   }
   throw tooSlow();
 }

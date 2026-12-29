@@ -7,6 +7,7 @@ import { clearPairing, endResume, hasReturnFragment, pairBwalletX, resumeConnect
 import { signInAndVerify, signInWithBwalletX } from '../src/signin';
 import { createChallenge, memoryStore, verifySignIn } from '../src/server';
 import { pairingOption } from '../src/wallets';
+import { connectedAs } from '../src/same-account';
 import { signInErrorText } from '../src/account';
 import { promptWhile, PROMPT_AFTER_MS, type WaitingRequest } from '../src/open-prompt';
 import { FakeRelay } from './fake-relay';
@@ -643,5 +644,68 @@ describe('“Open bWalletX” while a request waits', () => {
     });
     await paired;
     expect(JSON.parse([...m.values()][0]!).sd).toBe('web');
+  });
+});
+
+describe('a payment on one phone', () => {
+  // The clock is ours; what the page and the wallet work out (keys, messages) takes real time.
+  const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r)); };
+  const pass = async (ms: number) => { await settle(); await vi.advanceTimersByTimeAsync(ms); await settle(); };
+  afterEach(() => void vi.useRealTimers());
+
+  /** `sd`: false: a pairing from before it was kept that the wallet is on this phone. */
+  const connected = async (sd = true) => {
+    const s = samePhone({ phone: { slow: ['getPublicKey', 'createAction'] } });
+    await s.paired;
+    const KEY = 'bwalletx.connect.pairing.v1';
+    if (!sd) await s.storage.setItem(KEY, JSON.stringify({ ...JSON.parse(await s.storage.getItem(KEY) as string), sd: undefined }));
+    const w = (await restorePairing({ storage: s.storage, socket: s.relay.socket, openPrompt: false }))!;
+    connectedAs(w, s.root.toPublicKey().toString());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const answer = async (result: unknown) => {
+      s.phone.ws!.send(JSON.stringify(await s.phone.sealer!.seal({ t: 'res', id: s.phone.ids.at(-1)!, result })));
+      await settle();
+    };
+    return { s, w, answer, me: { publicKey: s.root.toPublicKey().toString() } };
+  };
+
+  for (const [what, ua, sd] of [['the wallet is known to be here', '', true], ['an older pairing, on an iPhone', IPHONE, false]] as const)
+    for (const seconds of [20, 90])
+      it(`${what}: the person takes ${seconds} seconds in the wallet each time, and pays, asked once`, async () => {
+        if (ua) on(ua);
+        const { s, w, answer, me } = await connected(sd);
+        const paid = w.createAction({ description: 'hello' });
+        await pass(seconds * 1000);
+        expect(s.phone.requests).toEqual(['getPublicKey']);
+        await answer(me);
+        await pass(100);
+        expect(s.phone.requests).toEqual(['getPublicKey', 'createAction']);
+        await pass(seconds * 1000);
+        await answer({ txid: 'paid' });
+        await expect(paid).resolves.toEqual({ txid: 'paid' });
+        expect(s.phone.requests).toEqual(['getPublicKey', 'createAction']);
+      });
+
+  it('a wallet on another device: 20 seconds is too long there, so it is asked again', async () => {
+    const { s, w, answer, me } = await connected(false);
+    const paid = w.createAction({ description: 'hello' });
+    await pass(20_000);
+    await answer(me);
+    await pass(100);
+    expect(s.phone.requests).toEqual(['getPublicKey', 'getPublicKey']);
+    await answer(me);
+    await pass(100);
+    await answer({ txid: 'paid' });
+    await expect(paid).resolves.toEqual({ txid: 'paid' });
+  });
+
+  it('another account is connected during the trip: the payment still stops', async () => {
+    const { s, w, answer, me } = await connected();
+    const e = w.createAction({ description: 'hello' }).catch((x: unknown) => x);
+    await pass(90_000);
+    connectedAs(w, `02${'b'.repeat(64)}`);
+    await answer(me);
+    expect(await e).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+    expect(s.phone.spends).toEqual([]);
   });
 });
