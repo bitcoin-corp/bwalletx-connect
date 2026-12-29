@@ -160,10 +160,12 @@ describe('messages go out in the order they were made', () => {
     const { wallet, phone, numbers, watch } = await paired();
     watch();
     slowEncrypt(40, 0);
+    slowDecrypt(30);
     const spend = wallet.createAction({ description: 'x' }).catch(() => undefined);
     await wait(5);
     await wallet.forget();
-    expect(phone.requests).toEqual(['createAction']);
+    // forget() ends once both are sent; the wallet may still be reading them.
+    await vi.waitFor(() => expect(phone.requests).toEqual(['createAction']));
     expect(numbers).toHaveLength(2);
     expect(rising(numbers)).toBe(true);
     await spend;

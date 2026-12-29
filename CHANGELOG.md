@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-- **A newer hosted copy works with the npm builds already on sites.** When an npm build (0.9.6 to 0.9.8) handed its
-  calls to a newer hosted script, each call ended in "Maximum call stack size exceeded". The hosted script now always
-  runs its own functions, and leaves the choice of copy to the npm build. A site that calls the script itself before
-  its npm build has started now gets one copy on the page, not two. The fix is in the hosted script, so sites don't
-  need to update. `test/hosted-real.test.ts` runs the real script with the published 0.9.6, 0.9.7 and 0.9.8 packages.
 - **Tabs of a site share one connection to the wallet.** One tab holds it and the others send through it, so an approval
   reaches the tab that asked wherever it arrives. Reconnects back off from 1 to 30 seconds, and a tab keeps within the
   relay's message limit.
@@ -40,6 +35,14 @@
 - Treat code `ANOTHER_WALLET` as disconnected: drop the wallet object and show signed out.
 - On Disconnect call `wallet.forget()` alone, not `clearPairing()` as well: `forget()` removes only this tab's own pairing.
 - Set `configureConnect({ openPrompt: false })` if you draw your own "Open bWalletX" bar.
+
+## 0.9.9 (29 Dec 2026)
+
+- **A newer hosted copy works with the npm builds already on sites.** When an npm build (0.9.6 to 0.9.8) handed its
+  calls to a newer hosted script, each call ended in "Maximum call stack size exceeded". The hosted script now always
+  runs its own functions, and leaves the choice of copy to the npm build. A site that calls the script itself before
+  its npm build has started now gets one copy on the page when the script is the newer of the two. The fix is in the hosted script, so sites don't
+  need to update. `test/hosted-real.test.ts` runs the real script with the published 0.9.6, 0.9.7 and 0.9.8 packages.
 
 ## 0.9.8 (29 Dec 2026)
 

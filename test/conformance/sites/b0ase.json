@@ -1,0 +1,5 @@
+{
+  "url": "https://b0ase.com/signin",
+  "connect": "button:has-text('Sign in with bWalletX')",
+  "connected": "button[title='Disconnect bWalletX']"
+}
