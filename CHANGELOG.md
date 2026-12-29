@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.8 (29 Dec 2026)
+## Unreleased
 
 - **Tabs of a site share one connection to the wallet.** One tab holds it and the others send through it, so an approval
   reaches the tab that asked wherever it arrives. Reconnects back off from 1 to 30 seconds, and a tab keeps within the
@@ -19,6 +19,9 @@
 - When a newer pairing is made in another tab, the older tab takes it up. Signing out also ends a sign-in that is still
   being finished.
 - A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
+
+## 0.9.8 (29 Dec 2026)
+
 - **Calls made together reach the wallet in the order they were made.** Each message is numbered, encrypted and sent
   before the next one starts. One that fails, or takes too long, doesn't hold up the others.
 - **Two tabs of a site can use one pairing at the same time.** They share their message numbers, and an answer that
