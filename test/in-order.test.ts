@@ -342,7 +342,7 @@ it('parameters that cannot be turned into text fail at once, and nothing else do
 });
 
 it('an error whose code says whether a payment was sent carries that, and pay() passes it on', async () => {
-  const { phone, wallet } = await paired({ slowActions: true, slow: ['getPublicKey'] }, 60_000);
+  const { phone, wallet } = await paired({ slowActions: true, slow: ['getPublicKey', 'signAction'] }, 60_000);
   const answer = async (code: string, message: string) => {
     const n = phone.ids.length;
     await vi.waitFor(() => expect(phone.ids.length).toBeGreaterThan(n));
