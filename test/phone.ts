@@ -36,6 +36,10 @@ export interface FakePhoneOptions {
   slowActions?: boolean;
   /** These actions are recorded but never answered (their sheet is still up). */
   slow?: string[];
+  /** A wallet that checks `forAccount`, and says so in every sealed ready. */
+  forAccount?: boolean | (() => boolean);
+  /** A plaintext hello that says so (nobody may trust that). */
+  helloForAccount?: boolean;
   /** The wallet answers these with this error. */
   refuse?: Record<string, { code: string; message: string }>;
   /** bWalletX 5.2.61+ (wallet claim v2): every ready names the session claim's digest (`wcv: 2, nc`). */
@@ -66,6 +70,10 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
     requests: string[];
     /** Of those: their ids, and what each spend said it was for. */
     ids: string[];
+    /** The requests as they came. */
+    raw: Extract<PairMessage, { t: 'req' }>[];
+    /** The wallet is back: its ready again. */
+    ready: () => Promise<void>;
     spends: unknown[];
     readyFrame?: SealedFrame;
     /** Where the wallet would send the user back (ret + fragment), once Connected with a ret/rid link. */
@@ -76,16 +84,20 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
     hello: string;
     /** This pairing's session claim (wallet claim v2), as the phone computes it from its key and the QR's. */
     sessionClaim: string;
-  } = { requests: [], ids: [], spends: [], hello: '', connect: async () => {}, open: (to) => void (pw = new ProtoWallet(to) as unknown as typeof pw), sessionClaim: sessionWalletClaim(P, l.k, l.c) };
+  } = { requests: [], ids: [], raw: [], ready: async () => {}, spends: [], hello: '', connect: async () => {}, open: (to) => void (pw = new ProtoWallet(to) as unknown as typeof pw), sessionClaim: sessionWalletClaim(P, l.k, l.c) };
   state.hello = JSON.stringify({
     t: 'hello',
     k: P.toPublicKey().toString(),
     info: { name: 'test', rdns: 'space.bwallet.mobile' },
     ...(opts.helloWcv && { wcv: 2 }),
+    ...(opts.helloForAccount && { forAccount: 1 }),
   });
+  const checks = () => (typeof opts.forAccount === 'function' ? opts.forAccount() : opts.forAccount);
   /** What bWalletX 5.2.61+ adds to every ready (readyFor in sessions.ts). */
   const v2Fields = async () =>
-    opts.v2 ? { wcv: 2 as const, nc: opts.wrongNc ?? (await claimDigest(state.sessionClaim)) } : {};
+    ({ ...(opts.v2 && { wcv: 2 as const, nc: opts.wrongNc ?? (await claimDigest(state.sessionClaim)) }), ...(checks() && { forAccount: 1 as const }) });
+
+  state.ready = async () => state.ws!.send(JSON.stringify(await state.sealer!.seal({ t: 'ready', ...(await v2Fields()) } as PairMessage)));
 
   const folded = () => !!((opts.fold || opts.loginOverRelay) && l.ln && l.lx);
   /** The relay's ready. */
@@ -157,12 +169,18 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       if (seen) return ws.send(JSON.stringify(await state.sealer.seal(seen)));
       state.requests.push(m.action);
       state.ids.push(m.id);
+      state.raw.push(m);
+      if (checks() && m.forAccount !== undefined) {
+        const refuse = async (code: string, message: string) => ws.send(JSON.stringify(await state.sealer!.seal({ t: 'res', id: m.id, error: { code, message } } as PairMessage)));
+        if (!/^0[23][0-9a-f]{64}$/.test(m.forAccount)) return refuse('ERR_INVALID_REQUEST', 'forAccount is not an identity key');
+        if (m.forAccount !== ((await pw.getPublicKey!.call(pw, { identityKey: true })) as { publicKey: string }).publicKey) return refuse('ANOTHER_WALLET', 'Another account is open in this wallet.');
+      }
       if (m.action === 'createAction') state.spends.push((m.params as { description?: unknown }).description);
       if (opts.slowActions && m.action === 'createAction') return;
       if (opts.slow?.includes(m.action)) return;
       if (opts.refuse?.[m.action]) return ws.send(JSON.stringify(await state.sealer.seal({ t: 'res', id: m.id, error: opts.refuse[m.action] } as PairMessage)));
       // ProtoWallet has no createAction: answer a spend with a stand-in txid.
-      const result = m.action === 'createAction' ? { txid: '00'.repeat(32) } : m.action === 'isAuthenticated' ? { authenticated: true } : await pw[m.action].call(pw, m.params);
+      const result = m.action === 'createAction' || m.action === 'signAction' ? { txid: '00'.repeat(32) } : m.action === 'isAuthenticated' ? { authenticated: true } : await pw[m.action].call(pw, m.params);
       const res: PairMessage = { t: 'res', id: m.id, result };
       answers.set(m.id, res);
       ws.send(JSON.stringify(await state.sealer.seal(res)));

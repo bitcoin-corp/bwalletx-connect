@@ -37,15 +37,16 @@
   and on the provider's wallet. For a wallet object of your own there are `confirmAccount(wallet)` and
   `connectedAs(wallet, identityKey)`. Once an account is known, only signing in or connecting again changes it. After
   Disconnect that wallet doesn't pay until somebody connects with it again. An answer counts for 10 seconds from when the
-  question was sent, or 2 minutes when a paired wallet is used on a phone or tablet. **On one phone, a payment can take two
-  trips to the wallet:** one to say which account is open, and one to approve.
+  question was sent, or 2 minutes when a paired wallet is used on a phone or tablet. A paired wallet that says it checks the account
+  itself gets the account with the payment and isn't asked first, so on one phone that is one trip to the wallet. With any
+  other wallet it can take two: one to say which account is open, and one to approve.
 - **`maybeSent` is true only when a payment may have left.** One that stopped before it was sent says `maybeSent: false`, and
   so does a paired wallet's own `createAction` or `signAction` that ended without an answer.
 
 **When you upgrade a site that draws its own button**
 
-- Treat code `ANOTHER_WALLET` as disconnected: drop the wallet object and show signed out. After a payment you can also ask
-  the person to change back to their account in the wallet and try again.
+- Code `ANOTHER_WALLET` from a payment: ask the person to change back to their account in the wallet and try again. The
+  pairing is still good, so keep it. From any other call, or when it stays, drop the wallet object and show signed out.
 - If you call `createAction` yourself on a wallet that isn't paired, call `confirmAccount(wallet)` right before it.
 - If you show whichever account the wallet names, without signing in or connecting, tell connect with
   `connectedAs(wallet, identityKey)`. On your own Disconnect call `connectedAs(wallet, null)`.

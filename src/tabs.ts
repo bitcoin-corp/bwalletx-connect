@@ -17,6 +17,8 @@ export interface Handed {
   id: string;
   action: string;
   params: unknown;
+  /** Only this account may pay (protocol.ts `req`). */
+  forAccount?: string;
   until: number;
   /** When the asker gives the call up. */
   by: number;
@@ -45,7 +47,7 @@ export interface TabSide {
 type Msg =
   | { t: 'who'; from: string; n: string }
   | { t: 'here'; n: string }
-  | { t: 'hand'; from: string; n: string; id: string; action: string; text: string; take: number; until: number; by: number }
+  | { t: 'hand'; from: string; n: string; id: string; action: string; text: string; forAccount?: string; take: number; until: number; by: number }
   | { t: 'wait'; n: string }
   | { t: 'took'; n: string }
   | { t: 'handed'; n: string; how: 'sent' | 'busy' }
@@ -153,7 +155,7 @@ export class Tabs {
         if (!(await this.side.ready().catch(() => false))) return this.say({ t: 'handed', n: m.n, how: 'busy' });
         if (Date.now() > m.until) return; // the asker has gone on
         this.say({ t: 'took', n: m.n });
-        const how = await this.side.send({ id: m.id, action: m.action, params, until: m.until, by: m.by }).catch(() => 'busy' as const);
+        const how = await this.side.send({ id: m.id, action: m.action, params, forAccount: m.forAccount, until: m.until, by: m.by }).catch(() => 'busy' as const);
         this.say({ t: 'handed', n: m.n, how });
       })();
     } else if (m.t === 'res') {
@@ -209,7 +211,7 @@ export class Tabs {
     const until = Math.min(now + HAND_MS, r.by);
     const text = JSON.stringify(r.params ?? {});
     const how = await this.ask(
-      (n) => ({ t: 'hand', from: this.me, n, id: r.id, action: r.action, text, take: now + TAKE_MS, until, by: r.by }),
+      (n) => ({ t: 'hand', from: this.me, n, id: r.id, action: r.action, text, forAccount: r.forAccount, take: now + TAKE_MS, until, by: r.by }),
       TAKE_MS + 200,
       Math.max(0, until - now) + 500,
     );

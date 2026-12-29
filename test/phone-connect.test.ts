@@ -686,6 +686,25 @@ describe('a payment on one phone', () => {
         expect(s.phone.requests).toEqual(['getPublicKey', 'createAction']);
       });
 
+  it('a wallet that checks the account itself: one trip, and nothing is asked first', async () => {
+    for (const fold of [true, false]) {
+      _resetResume();
+      const slow: string[] = [];
+      const s = samePhone({ login: fold ? LOGIN() : undefined, phone: { forAccount: true, slow, manual: true } });
+      await until(() => s.phone?.sealer);
+      s.relay.kill([...s.relay.channels.keys()][0]!, 'site'); // the first tab is asleep: the new one gets it from the return
+      await s.phone.connect();
+      const { wallet, identityKey } = (await resumeConnect({ ...back(s), goBack: false }))!;
+      slow.push('createAction');
+      const paid = wallet.createAction({ description: 'hello' });
+      await until(() => s.phone.raw.length);
+      expect(s.phone.raw).toMatchObject([{ action: 'createAction', forAccount: identityKey }]);
+      await s.phone.ws!.send(JSON.stringify(await s.phone.sealer!.seal({ t: 'res', id: s.phone.ids[0]!, result: { txid: 'paid' } })));
+      await expect(paid).resolves.toEqual({ txid: 'paid' });
+      expect(s.phone.requests).toEqual(['createAction']);
+    }
+  });
+
   it('a wallet on another device: 20 seconds is too long there, so it is asked again', async () => {
     const { s, w, answer, me } = await connected(false);
     const paid = w.createAction({ description: 'hello' });

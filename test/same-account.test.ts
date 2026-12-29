@@ -215,6 +215,8 @@ describe('a paired wallet', () => {
     p.phone.requests.length = p.phone.ids.length = 0;
     return p;
   };
+  /** `wallet` can change while it runs: the wallet was updated, or another build has the pairing. */
+  const pairedLive = async (wallet: { forAccount: boolean }) => paired({ forAccount: () => wallet.forAccount });
   const x = (description = 'hello') => ({ description });
   const order: PayRequest = { to, sats: 5 };
 
@@ -318,6 +320,124 @@ describe('a paired wallet', () => {
       await ask();
       clock.mockRestore();
       await stops();
+    });
+  });
+
+  describe('that checks the account itself (forAccount in its ready)', () => {
+    const last = (p: Awaited<ReturnType<typeof paired>>) => p.phone.raw.at(-1)!;
+
+    it('one message: the payment, with the account beside what is paid', async () => {
+      const p = await paired({ forAccount: true });
+      expect(p.stored()).toMatchObject({ fa: 1 });
+      await expect(p.A.createAction(x())).resolves.toBeTruthy();
+      expect(last(p)).toEqual({ t: 'req', id: p.phone.ids[0], action: 'createAction', params: x(), forAccount: keyOf(first) });
+      await p.A.signAction({ reference: 'r', spends: {} });
+      expect(last(p)).toMatchObject({ action: 'signAction', params: { reference: 'r', spends: {} }, forAccount: keyOf(first) });
+      const B = await p.tab(); // after a reload, and through the tab that is connected
+      wallets.push(B);
+      await expect(pay(B, order)).resolves.toBeTruthy();
+      expect(last(p)).toMatchObject({ action: 'createAction', forAccount: keyOf(first) });
+      expect(p.phone.requests).toEqual(['createAction', 'signAction', 'createAction']);
+      await p.A.getPublicKey({ identityKey: true });
+      expect('forAccount' in last(p)).toBe(false);
+    });
+
+    it('it refuses: nothing was sent, and the pairing stays', async () => {
+      const p = await paired({ forAccount: true });
+      p.phone.open(second);
+      const { c } = p.stored();
+      for (const call of [() => p.A.createAction(x()), () => pay(p.A, order)]) expect(await errorOf(call())).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+      expect(p.phone.spends).toEqual([]);
+      expect(p.phone.requests).toEqual(['createAction', 'createAction']);
+      expect([p.stored().c, p.phone.closed]).toEqual([c, undefined]);
+      p.phone.open(first);
+      await expect(p.A.createAction(x())).resolves.toBeTruthy();
+    });
+
+    it('it can’t read the request: nothing was sent', async () => {
+      const refuse = { createAction: { code: 'ERR_INVALID_REQUEST', message: 'forAccount is not an identity key' } };
+      const { A } = await paired({ forAccount: true, refuse });
+      expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'ERR_INVALID_REQUEST', maybeSent: false });
+      expect(await errorOf(pay(A, order))).toMatchObject({ code: 'WALLET_ERROR', maybeSent: false });
+    });
+
+    it('no answer: it may have been sent, and the words say to look at which account is open', async () => {
+      const { A } = await paired({ forAccount: true, slowActions: true }, { callTimeoutMs: 300 });
+      expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'NO_ANSWER_MAYBE_SENT', maybeSent: true, message: expect.stringContaining('which account is open') });
+    });
+
+    it('a wallet that doesn’t say so is asked first, also when its plain hello says it', async () => {
+      const { A, phone, stored } = await paired({ helloForAccount: true });
+      expect(stored()).not.toHaveProperty('fa');
+      await expect(A.createAction(x())).resolves.toBeTruthy();
+      expect(phone.requests).toEqual(['getPublicKey', 'createAction']);
+      expect(phone.raw.at(-1)).not.toHaveProperty('forAccount');
+      phone.open(second);
+      expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+      expect(phone.spends).toHaveLength(1);
+    });
+
+    it('it comes back without it, then with it: each ready counts', async () => {
+      const wallet = { forAccount: true };
+      const p = await pairedLive(wallet);
+      wallet.forAccount = false;
+      await p.phone.ready();
+      await until(() => !('fa' in p.stored()));
+      p.phone.open(second);
+      expect(await errorOf(p.A.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+      expect(p.phone.requests).toEqual(['getPublicKey']);
+      expect(p.phone.spends).toEqual([]);
+      wallet.forAccount = true;
+      p.phone.open(first);
+      await p.phone.ready();
+      await until(() => 'fa' in p.stored());
+      await expect(p.A.createAction(x())).resolves.toBeTruthy();
+      expect(p.phone.requests).toEqual(['getPublicKey', 'createAction']);
+    });
+
+    it('…while a payment gets ready to go: it is asked first after all', async () => {
+      const wallet = { forAccount: true };
+      const p = await pairedLive(wallet);
+      const real = crypto.subtle.encrypt.bind(crypto.subtle);
+      let go: (() => void) | undefined;
+      vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...a) => {
+        const site = new TextDecoder().decode((a[0] as AesGcmParams).additionalData as Uint8Array).startsWith('site');
+        if (site && !go) await new Promise<void>((r) => (go = r));
+        return real(...a);
+      });
+      const e = errorOf(p.A.createAction(x()));
+      await until(() => go);
+      wallet.forAccount = false;
+      p.phone.open(second);
+      await p.phone.ready();
+      await until(() => !('fa' in p.stored()));
+      go!();
+      expect(await e).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+      expect(p.phone.requests).toEqual(['getPublicKey']);
+    });
+
+    it('…and the tab that sends knows it before the tab that asks does', async () => {
+      const wallet = { forAccount: true };
+      const p = await pairedLive(wallet);
+      const B = await p.tab();
+      wallets.push(B);
+      // B is on its way, with what it knew, when the wallet comes back without it.
+      const post = BroadcastChannel.prototype.postMessage;
+      let held: (() => void) | undefined;
+      vi.spyOn(BroadcastChannel.prototype, 'postMessage').mockImplementation(function (this: BroadcastChannel, m: { t: string }) {
+        if (m.t !== 'hand' || held) return post.call(this, m);
+        held = () => post.call(this, m);
+      });
+      const e = errorOf(B.createAction(x()));
+      await until(() => held);
+      wallet.forAccount = false;
+      p.phone.open(second);
+      await p.phone.ready();
+      await until(() => !('fa' in p.stored()));
+      held!();
+      expect(await e).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+      expect(p.phone.spends).toEqual([]);
+      expect(p.phone.requests).toEqual(['getPublicKey']);
     });
   });
 

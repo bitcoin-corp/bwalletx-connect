@@ -155,11 +155,15 @@ wallet and the wallet `BwalletXProvider` gives you do this, also for your own `c
 - An answer counts for 10 seconds from when the question was sent, or 2 minutes when a paired wallet is used on a phone or
   tablet. A slower one is asked for again, 3 times in all.
 - A HandCash payer has no identity key to ask for, so this doesn't apply to it.
-- **On one phone, a payment can take two trips to the wallet.** The site and a paired wallet are on the same phone, and only
-  one of them is in front. The person taps "Open bWalletX" and the wallet says which account is open: there is nothing to
-  approve yet. They go back to the site, the payment goes out, and they open the wallet again to approve it. They have
-  2 minutes for the first trip. After that the question fails and nothing was sent. When the phone keeps the page running in
-  the background, one trip can be enough.
+- **A paired wallet can check the account itself.** One that says so gets the account with the payment, and refuses with
+  `ANOTHER_WALLET` when another one is open. Nothing is asked first, so on a phone it is one trip to the wallet. The pairing
+  stays good: the person changes back and pays.
+- **With a wallet that doesn't say so, a payment on one phone can take two trips.** Only the site or the wallet is in front.
+  The person taps "Open bWalletX" and the wallet says which account is open: there is nothing to approve yet. They go back
+  to the site, the payment goes out, and they open the wallet again to approve it. They have 2 minutes for the first trip.
+  After that the payment stops and nothing was sent.
+- **No answer can mean that another account is open.** A pairing belongs to the account that made it, so a paired wallet may
+  stay silent until the person changes back. Suggest that they look at which account is open in bWalletX.
 
 **Verify payments on your server.** A txid or BEEF that comes back to the page is only what the page was told: a
 browser extension, a modified page or (before 0.5.2) a parent frame posing as the wallet can return a fake one.
@@ -519,7 +523,8 @@ When a paired wallet's `createAction` or `signAction` fails without an answer fr
 
 When another wallet is connected in another tab, this tab doesn't change to it: its calls fail with code `ANOTHER_WALLET`,
 and the provider and `<bwalletx-signin>` go to signed out here. The site's session belongs to the newer sign-in by then. If
-you draw your own button, treat that code as disconnected: drop the wallet object, show signed out, and ask the person to
+you draw your own button, treat that code as disconnected when it comes from anything but a payment, or stays after the
+person changed back to their account in the wallet (see Payments): drop the wallet object, show signed out, and ask the person to
 connect again. A tab goes on working only when the newer pairing is known at once to be with the same wallet, as it is when
 the wallet signs in as part of Connect on the same phone. The same wallet paired again with a QR code signs the older tab
 out, because whose wallet it is isn't known at that moment.

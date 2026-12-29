@@ -170,6 +170,11 @@ interface StoredPairing {
   sa?: number;
   /** The wallet is on this same phone: its app, or the web wallet in another tab. */
   sd?: SameDevice;
+  /**
+   * The wallet's last sealed `ready` said that it checks `forAccount` (protocol.ts). ⚠ Another wallet would pay from whichever
+   * account is open, so this goes again with the first `ready` that doesn't say it.
+   */
+  fa?: 1;
   /** Whose wallet it is (the identity key), once that is known: it proved it, or answered it over this pairing. */
   id?: string;
 }
@@ -234,7 +239,7 @@ const anotherWallet = () =>
   Object.assign(new Error('Another wallet was connected to this site in another tab, so this tab can’t use the one it had. Connect again here.'), { code: ANOTHER_WALLET });
 const isAnother = (e: unknown) => (e as { code?: unknown } | null)?.code === ANOTHER_WALLET;
 const maybeSent = (why: string) =>
-  Object.assign(new Error(`${why} It may still have done this: check bWalletX before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT', maybeSent: true });
+  Object.assign(new Error(`${why} It may still have done this: check bWalletX, and which account is open in it, before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT', maybeSent: true });
 /** It never left: said in so many words of a call that acts, since the caller has to know. */
 const notSent = (action: string, e: Error): Error =>
   safeToResend(action) ? e : Object.assign(new Error(e.message), { code: (e as { code?: unknown }).code, maybeSent: false });
@@ -475,6 +480,7 @@ function parseStored(raw: string | null): StoredPairing | null {
     // Review of #24 (finding 4): an unknown wallet claim version is ignored (treated as v1), not a reason to drop the
     // pairing; so is a malformed pending claim.
     if (p.wv !== undefined && p.wv !== 2) delete p.wv;
+    if (p.fa !== undefined && p.fa !== 1) delete p.fa;
     if (p.sn !== undefined && (typeof p.sn !== 'string' || !CLAIM_RE.test(p.sn))) delete p.sn;
     if (p.sa !== undefined && !n(p.sa)) delete p.sa;
     if (p.sd !== undefined && p.sd !== 'app' && p.sd !== 'web') delete p.sd;
@@ -497,6 +503,9 @@ async function readySaysV2(msg: PairMessage, mine: PrivateKey, walletKey: string
     return false;
   }
 }
+
+/** Only ever asked of a SEALED ready. */
+const checksAccount = (msg: Extract<PairMessage, { t: 'ready' }>) => ({ fa: msg.forAccount === 1 ? (1 as const) : undefined });
 
 /** The folded sign-in in a ready, checked against the nonce this page asked for. */
 function foldedFrom(login: ReadyLogin | undefined, nonce: string | undefined): FoldedSignIn | undefined {
@@ -568,6 +577,8 @@ type Waiting = {
   by: number;
   /** A payment: the account that was confirmed for it, until when that counts, and on which connection keys. */
   confirmed?: { as: string; until: number; sealer: Sealer };
+  /** The wallet itself checks that this account pays, so it wasn't asked first. */
+  forAccount?: string;
   /** The question which account is open, and when it first went. ⚠ Its answer never changes who this page is connected as. */
   check?: Asked & { gone?: boolean };
   /** Asked by somebody who is connecting again (`connectingAgain`). */
@@ -753,10 +764,11 @@ class Link {
     if (this.dropLate(id, w)) return true;
     w.handed = true;
     this.goes(w);
-    const how = await this.tabs.hand({ id, action: w.action, params: w.params, by: w.by });
+    const how = await this.tabs.hand({ id, action: w.action, params: w.params, forAccount: w.forAccount, by: w.by });
     w.handed = false;
     // 'unknown': it may have gone. A read is simply asked again.
     if (how === 'sent' || (how === 'unknown' && !safeToResend(w.action, w.params))) w.sent = true;
+    if (how === 'busy' && w.forAccount) this.takeFlag(await this.readStored());
     this.dropLate(id, w);
     return how !== 'no';
   }
@@ -768,8 +780,9 @@ class Link {
     if (!this.isOpen()) return 'busy';
     if (!(await this.room(() => Date.now() > r.until))) return 'busy';
     const sealer = this.sealer;
-    await sealer.send({ t: 'req', id: r.id, action: r.action, params: r.params }, (frame) => {
+    await sealer.send({ t: 'req', id: r.id, action: r.action, params: r.params, forAccount: r.forAccount }, (frame) => {
       if (this.sealer !== sealer) throw new Error('Another pairing now');
+      if (r.forAccount && !this.p.fa) throw new Error('This wallet doesn’t check the account'); // the tab that asked finds that out
       if (Date.now() > r.until) throw new Error('Too late');
       if (!this.isOpen()) throw new Error('Not connected to the bWalletX pairing service');
       this.guests.set(r.id, { action: r.action, params: r.params, until: r.by });
@@ -800,6 +813,8 @@ class Link {
     const write = (saved: StoredPairing | null) => {
       if (this.forgotten) return;
       const { sent, lastSeen } = this.sealer.counters;
+      this.takeFlag(saved);
+      if (saved) this.heard = false;
       this.p = { ...this.p, sent: Math.max(sent, saved?.sent ?? 0), lastSeen: Math.max(lastSeen, saved?.lastSeen ?? 0), ...((this.p.id ?? saved?.id) && { id: this.p.id ?? saved?.id }) };
       // It was stored before this existed. So another one is there now, or it was removed (signed out): neither is undone.
       if (!saved) return;
@@ -822,7 +837,12 @@ class Link {
     clearTimeout(w.timer);
     this.waiting.delete(msg.id);
     this.tries = 0;
-    if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
+    if (msg.error) {
+      const { code, message } = msg.error;
+      // ⚠ ANOTHER_WALLET here is about the account that is open. The pairing is as good as before.
+      const refused = isSpend(w.action) && (code === ANOTHER_WALLET || code === 'ERR_INVALID_REQUEST');
+      w.reject(Object.assign(new Error(message), { code, ...(refused && { maybeSent: false }) }));
+    }
     else {
       const asked = w.params as { identityKey?: unknown } | null;
       // ⚠ Only while nobody is known. After that only a sign-in that was checked, or connecting again, changes who it is:
@@ -854,7 +874,7 @@ class Link {
       this.fail(id, w, e as Error);
       return true;
     }
-    if (Date.now() < c.until && c.sealer === this.sealer) return false;
+    if (Date.now() < c.until && c.sealer === this.sealer && (!w.forAccount || this.p.fa)) return false;
     this.fail(id, w, new Unconfirmed());
     return true;
   }
@@ -874,6 +894,20 @@ class Link {
   /** What a Disconnect on this page ends, and what another tab's pairing is compared with. */
   private usedHere() {
     if (this.handle && onePage.uses.wallet === this.handle) onePage.uses = { channel: this.p.c, wallet: this.handle, id: this.p.id, at: this.p.pairedAt };
+  }
+  /** This tab heard the last `ready`, and it isn't stored yet. */
+  private heard = false;
+  /** What a sealed `ready` says about that. */
+  hears(msg: Extract<PairMessage, { t: 'ready' }>) {
+    const { fa } = checksAccount(msg);
+    if (this.p.fa === fa) return;
+    this.p = { ...this.p, fa };
+    this.heard = true;
+    this.persist();
+  }
+  /** Whether the wallet checks the account. The tab that is connected hears it, and stores it for the others. */
+  private takeFlag(saved: StoredPairing | null) {
+    if (saved && !this.heard) this.p = { ...this.p, fa: saved.fa };
   }
   private handle: PairedWallet | null = null;
   /** Another account was open when it was last asked: what came with Connect isn't what the wallet would say now. */
@@ -965,6 +999,7 @@ class Link {
   /** Take the stored claims (another tab may have rotated them, or learned wv). True when sc or sn changed. */
   private adoptClaims(saved: StoredPairing | null): boolean {
     if (!saved) return false;
+    this.takeFlag(saved);
     const changed = (!!saved.sc && saved.sc !== this.p.sc) || saved.sn !== this.p.sn;
     const { sn: _sn, sa: _sa, ...mine } = this.p;
     this.p = {
@@ -1170,6 +1205,7 @@ class Link {
       this.guests.delete(msg.id);
       this.tabs.pass(msg);
     } else if (msg.t === 'ready') {
+      this.hears(msg); // ⚠ first of all: what waits goes out below
       // Said at pairing and again whenever either side rejoins: ask again for anything unanswered, with the SAME ids
       // (bWalletX answers a repeated id from its stored answer; it never runs a request twice).
       clearTimeout(this.joinTimer);
@@ -1230,7 +1266,7 @@ class Link {
     const over = () => this.waiting.get(id) !== w || w.handed || (w.sent && !again);
     if (!(await this.room(over))) return;
     const sealer = this.sealer;
-    return sealer.send({ t: 'req', id, action: w.action, params: w.params }, (frame) => {
+    return sealer.send({ t: 'req', id, action: w.action, params: w.params, forAccount: w.forAccount }, (frame) => {
       if (over() || this.dropLate(id, w)) return;
       if (this.sealer !== sealer) throw new Error('Another pairing now'); // sealed for the old one: it goes again
       const ws = this.ws;
@@ -1261,8 +1297,8 @@ class Link {
   }
 
   /**
-   * A payment goes out only right after the wallet said that the account this page is connected as is open. When it couldn't
-   * go at once, that is asked again first. ⚠ Asked of the wallet itself, never answered from what this page remembers.
+   * A wallet that checks the account itself gets it with the payment. With any other a payment goes out only right after it
+   * said that the account this page is connected as is open. When it couldn't go at once, that is asked again first. ⚠ Asked of the wallet itself, never answered from what this page remembers.
    */
   private async spend(action: string, params: unknown): Promise<unknown> {
     // A pairing from before this was kept (`sd`) counts as this phone's own on a phone.
@@ -1271,35 +1307,38 @@ class Link {
       const expected = this.expects();
       // The pairing is gone, which `start` says; or the page never learned who it is with: nothing to compare.
       if (this.forgotten || this.leaving || expected === undefined) return this.start(action, params);
-      let at: number;
+      this.takeFlag(await this.readStored());
+      const forAccount = this.p.fa && expected && /^0[23][0-9a-f]{64}$/.test(expected) ? expected : undefined;
+      let at = Infinity; // it is checked when it gets there
       try {
-        at = await askAccount((check) => this.start('getPublicKey', { identityKey: true }, { check }) as Promise<{ publicKey: string }>, expected, this.expects, this.timeoutMs + 1000, counts);
+        if (!forAccount) at = await askAccount((check) => this.start('getPublicKey', { identityKey: true }, { check }) as Promise<{ publicKey: string }>, expected, this.expects, this.timeoutMs + 1000, counts);
         this.moved = false;
       } catch (e) {
         if (isAnother(e)) this.moved = true;
         throw e;
       }
       try {
-        return await this.start(action, params, { confirmed: { as: expected!, until: at + counts, sealer: this.sealer } });
+        return await this.start(action, params, { confirmed: { as: expected!, until: at + counts, sealer: this.sealer }, forAccount });
       } catch (e) {
+        if (isAnother(e)) this.moved = true;
         if (!(e instanceof Unconfirmed)) throw e;
       }
     }
     throw tooSlow();
   }
 
-  private async start(action: string, params: unknown, how: Pick<Waiting, 'confirmed' | 'check' | 'grant'> = {}): Promise<unknown> {
+  private async start(action: string, params: unknown, how: Pick<Waiting, 'confirmed' | 'check' | 'grant' | 'forAccount'> = {}): Promise<unknown> {
     const id = `${action}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         const w = this.waiting.get(id);
         if (!w || !this.waiting.delete(id)) return;
-        if (!mayHaveActed(w)) reject(notSent(action, Object.assign(new Error('No answer from bWalletX. Open it, unlocked, and approve.'), { code: 'NO_ANSWER' })));
+        if (!mayHaveActed(w)) reject(notSent(action, Object.assign(new Error('No answer from bWalletX. Open it, unlocked, with the account that is connected here, and approve.'), { code: 'NO_ANSWER' })));
         else reject(maybeSent('No answer from bWalletX.'));
       }, this.timeoutMs);
       this.waiting.set(id, { resolve, reject, timer, action, params, sent: false, by: Date.now() + this.timeoutMs, ...how });
     });
-    const late = how.confirmed && setTimeout(() => this.waiting.has(id) && this.dropLate(id, this.waiting.get(id)!), how.confirmed.until - Date.now() + 1);
+    const late = how.confirmed && !how.forAccount ? setTimeout(() => this.waiting.has(id) && this.dropLate(id, this.waiting.get(id)!), how.confirmed.until - Date.now() + 1) : undefined;
     this.tries = 0;
     this.listen();
     const heard = () => (clearTimeout(late), this.listen());
@@ -1563,7 +1602,7 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
       const v2 = await readySaysV2(msg, siteKey, walletKey, channel);
       if (settled) return;
       done();
-      const p: StoredPairing = { v: 1, c: channel, r: relay, s: siteKey.toHex(), k: walletKey, ...sealer.counters, pairedAt: Date.now(), sc: siteClaim, ...(v2 && { wv: 2 as const }), ...(rid && { sd: viaOf.get(rid) ?? 'app' }) };
+      const p: StoredPairing = { v: 1, c: channel, r: relay, s: siteKey.toHex(), k: walletKey, ...sealer.counters, pairedAt: Date.now(), sc: siteClaim, ...checksAccount(msg), ...(v2 && { wv: 2 as const }), ...(rid && { sd: viaOf.get(rid) ?? 'app' }) };
       const folded = foldedFrom(msg.login, ln);
       const proven = !!folded && (await provesKey(folded, origin, lx!));
       if (proven) p.id = folded.identityKey.toLowerCase();
@@ -1878,7 +1917,7 @@ async function takeReturn(opts: ResumeOptions): Promise<ResumedPairing | null | 
   await dropPending(returns, frag.rid); // taken: the entry (it holds the site's pairing key) goes
   // (0.9.2) Wallet claim v2: only from the sealed ready's `nc` (the fragment's or the relay's), checked against our own.
   const v2 = await readySaysV2(got.msg, S, got.wk, p.c);
-  const stored: StoredPairing = { v: 1, c: p.c, r: p.r, s: p.s, k: got.wk, ...got.sealer.counters, pairedAt: Date.now(), sc: p.sc, sd: again.via ?? 'app', ...(v2 && { wv: 2 as const }) };
+  const stored: StoredPairing = { v: 1, c: p.c, r: p.r, s: p.s, k: got.wk, ...got.sealer.counters, pairedAt: Date.now(), sc: p.sc, sd: again.via ?? 'app', ...checksAccount(got.msg), ...(v2 && { wv: 2 as const }) };
   if (onePage.outs !== outs) {
     got.ws.onclose = null;
     await goodbye(got);
@@ -1934,6 +1973,7 @@ async function joinTaken(opts: ResumeOptions, p: PendingReturn, frag: NonNullabl
     openPrompt: opts.openPrompt,
     ...(proven && p.own && { identityKey: folded!.identityKey }),
   });
+  if (said?.t === 'ready') link.hears(said);
   if (proven) link.knownAs(folded!.identityKey);
   const login = p.own ? null : (folded ?? null);
   return { wallet: link.wallet(login ?? undefined), login, page: pageBack(p, href) };

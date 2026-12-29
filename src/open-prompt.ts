@@ -57,7 +57,7 @@ function builtIn(w: WaitingRequest): () => void {
     box.setAttribute('role', 'status');
     const text = document.createElement('span');
     text.className = 't';
-    text.textContent = 'Waiting for your wallet to approve.';
+    text.textContent = 'Waiting for your wallet to approve. Nothing there? Check which account is open in it.';
     const a = document.createElement('a');
     a.href = w.href;
     a.textContent = w.label;
