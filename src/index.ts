@@ -1,8 +1,11 @@
 export { bindPrewarm, isFramed, DEFAULT_DISCOVER_MS, XDM_RESPONSE_TIMEOUT_MS, BWALLETX_RDNS, RDNS_EXTENSION, RDNS_MOBILE } from './discover.js';
 export type { FoundWallet, FoundBy } from './discover.js';
 export type { Brc100Wallet } from './wallet-like.js';
-export { clearPairing, onPageWake, isAllowedReturn, hasReturnFragment } from './pair.js';
-export type { PairingOptions, PairConnectionOptions, PairStorage, PairedWallet, SocketLike, SocketFactory, FoldedSignIn, ResumeOptions, ResumedPairing } from './pair.js';
+export { ANOTHER_WALLET, clearPairing, onPageWake, isAllowedReturn, hasReturnFragment } from './pair.js';
+export type { PairingOptions, PairConnectionOptions, PairStorage, PairedWallet, SocketLike, SocketFactory, FoldedSignIn, ResumeOptions, ResumedPairing, ResumeConnectOptions, ResumedConnect } from './pair.js';
+export { connectedAs, confirmAccount } from './same-account.js';
+export type { OpenPrompt, WaitingRequest } from './open-prompt.js';
+export { TOP_PAGE_NEEDED } from './device.js';
 export { waitIfLocked, challengeWantsIdentityKey, foldableLogin, LOGIN_PROTOCOL } from './signin.js';
 export type { Challenge, SignInAndVerifyOptions, SignInOptions, SignInResult, SignInMethod, SignInStage, SignInStatus } from './signin.js';
 export { renderButton, LOGO_URL } from './button.js';
@@ -46,7 +49,7 @@ export {
 export type { MetanetOptions, SilentMetanetResult, SilentStop, FrameWindow } from './metanet.js';
 // Flow entry points: the hosted seam (runtime.ts, docs/HOSTED.md).
 export {
-  findBwalletX, discoverBwalletX, prewarmBwalletX, pairBwalletX, restorePairing, resumeReturnedPairing, signInWithBwalletX, signInAndVerify,
+  findBwalletX, discoverBwalletX, prewarmBwalletX, pairBwalletX, restorePairing, resumeConnect, resumeReturnedPairing, signInWithBwalletX, signInAndVerify,
   connectBwalletX, pay, tip, buyToken, discoverWallets, pairingModal, pickWallet, chooseWallet, requestAccess, proveHoldings, runConnect,
   runSilentMetanet, connectMetanetDesktop, trySilentMetanet, silentAttemptUsed, claimSilentAttempt, resetSilentAttempt,
 } from './flows.js';

@@ -6,6 +6,9 @@
 import { P2PKH, PublicKey, Transaction, Utils } from '@bsv/sdk';
 import type { Brc100Wallet } from './wallet-like.js';
 import { isNamedError } from './named-error.js';
+import { ANOTHER_WALLET } from './codes.js';
+import { confirmed, connectedAccount } from './same-account.js';
+import { declined, errorCode, errorText, saysSent } from './refusal.js';
 
 /** BRC-29 payment protocol id. */
 export const BRC29_PROTOCOL: [2, string] = [2, '3241645161d8'];
@@ -57,7 +60,7 @@ export interface PayResult {
   remittance?: Brc29Remittance;
 }
 
-export type PaymentErrorCode = 'BAD_REQUEST' | 'RESOLVE_FAILED' | 'RATE_FAILED' | 'WALLET_REJECTED' | 'WALLET_ERROR' | 'NOT_SUPPORTED' | 'INSUFFICIENT_FUNDS';
+export type PaymentErrorCode = 'BAD_REQUEST' | 'RESOLVE_FAILED' | 'RATE_FAILED' | 'WALLET_REJECTED' | 'WALLET_ERROR' | 'NOT_SUPPORTED' | 'INSUFFICIENT_FUNDS' | 'ANOTHER_WALLET';
 
 /** (0.7.0) The plain message for a wallet with no coins for the network fee (PaymentError code INSUFFICIENT_FUNDS). */
 export const NO_COINS_TEXT = "Your wallet doesn't have enough to cover this payment and its small network fee. Add a little and try again.";
@@ -65,15 +68,17 @@ export const NO_COINS_TEXT = "Your wallet doesn't have enough to cover this paym
 /**
  * True when createAction failed because the wallet has no coins (or too few) to fund it: the SDK's
  * WERR_INSUFFICIENT_FUNDS (code 7, also as it arrives from Metanet Desktop over the JSON API), or a wallet's own
- * "insufficient funds" text. Nothing was sent in that case.
+ * text when it sends no code and starts with "insufficient funds" or the like. Nothing was sent in that case.
  */
 export function isInsufficientFunds(e: unknown): boolean {
   const err = e as { name?: unknown; code?: unknown; isError?: unknown; message?: unknown } | null;
   if (!err) return false;
+  if (saysSent(e)) return false;
   if (err.name === 'WERR_INSUFFICIENT_FUNDS' || err.code === 'WERR_INSUFFICIENT_FUNDS' || err.code === 'ERR_INSUFFICIENT_FUNDS') return true;
   if (err.isError === true && err.code === 7) return true;
-  const msg = typeof err.message === 'string' ? err.message : String(e);
-  return /insufficient (funds|balance)|not enough (funds|coins|satoshis|sats)|more satoshis are needed/i.test(msg);
+  if (errorCode(e) !== undefined) return false;
+  const msg = errorText(e);
+  return /^(insufficient (funds|balance)|not enough (funds|coins|satoshis|sats))\b/i.test(msg.trim());
 }
 
 export class PaymentError extends Error {
@@ -189,6 +194,7 @@ export async function resolvePaymailP2P(paymail: string, sats: number, f: typeof
 
 async function runAction(wallet: Brc100Wallet, description: string, outputs: PayOutput[], labels?: string[]) {
   try {
+    (await confirmed(wallet))(); // right before, so nothing comes between
     return await wallet.createAction({
       description: describe(description),
       outputs: outputs.map((o) => ({ lockingScript: o.script, satoshis: o.satoshis, outputDescription: describe(o.description ?? 'payment') })),
@@ -196,12 +202,17 @@ async function runAction(wallet: Brc100Wallet, description: string, outputs: Pay
       options: { randomizeOutputs: false },
     });
   } catch (e) {
+    const msg = errorText(e);
+    // ⚠ First of all, whatever else it says.
+    // Without such a code, who failed may know whether it left (a paired wallet, the question about the account).
+    const sent = saysSent(e) ?? (e as { maybeSent?: boolean } | null)?.maybeSent;
+    if (sent) throw new PaymentError('WALLET_ERROR', `The wallet doesn’t know yet whether the payment went out: ${msg}`, true, e);
     // No coins for the fee: one plain line, and nothing was sent (maybeSent false).
     if (isInsufficientFunds(e)) throw new PaymentError('INSUFFICIENT_FUNDS', NO_COINS_TEXT, false, e);
-    const msg = (e as Error)?.message ?? String(e);
-    const rejected = /denied|reject|cancel|abort|user/i.test(msg) || (e as { code?: unknown })?.code === 4001;
+    if (errorCode(e) === ANOTHER_WALLET) throw new PaymentError('ANOTHER_WALLET', msg, false, e);
+    const rejected = declined(e);
     // Not retried: a lost reply could mean the wallet already broadcast it.
-    throw new PaymentError(rejected ? 'WALLET_REJECTED' : 'WALLET_ERROR', rejected ? 'The payment was declined in the wallet.' : `The wallet could not make the payment: ${msg}`, !rejected, e);
+    throw new PaymentError(rejected ? 'WALLET_REJECTED' : 'WALLET_ERROR', rejected ? 'The payment was declined in the wallet.' : `The wallet could not make the payment: ${msg}`, !rejected && sent !== false, e);
   }
 }
 
@@ -223,7 +234,8 @@ export async function pay(source: PaySource, req: PayRequest, o: PayOptions = {}
     let me: string;
     try {
       ({ publicKey: pk } = await source.getPublicKey({ protocolID: BRC29_PROTOCOL, keyID: `${derivationPrefix} ${derivationSuffix}`, counterparty: to.toLowerCase() }));
-      ({ publicKey: me } = await source.getPublicKey({ identityKey: true }));
+      // Who the page is connected as: the payment only goes out from that account.
+      me = connectedAccount(source) ?? (await source.getPublicKey({ identityKey: true })).publicKey;
     } catch (e) {
       throw new PaymentError('WALLET_ERROR', `The wallet could not derive the payment key: ${(e as Error).message}`, false, e);
     }

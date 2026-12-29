@@ -10,7 +10,7 @@ import {
   isKnownIdentityKey, metanetOffered, metanetOption, rememberKnownIdentityKey, trySilentMetanet, METANET_OPTION_ID, type MetanetOptions,
 } from './metanet.js';
 import {
-  attemptFor, decideWallet, isExplicitPick, outcomeOf, rememberWalletChoice, reportAttempt, substrateOf, walletTypeOf,
+  attemptFor, decideWallet, isExplicitPick, outcomeOf, rememberSignedWith, rememberWalletChoice, reportAttempt, substrateOf, walletTypeOf,
   type AttemptHook, type ChoiceReason, type RememberedWallet,
 } from './choice.js';
 
@@ -52,6 +52,8 @@ export interface ConnectFlowOptions {
   post: (url: string, body: unknown) => Promise<Record<string, unknown>>;
   /** Called once per attempt with { walletType, substrate, outcome, ms }. No keys, addresses or identity data. */
   onAttempt?: AttemptHook;
+  /** The wallet this connect opened, before the sign-in: whoever gives the connect up lets go of it. */
+  onOpened?: (cw: ConnectedWallet) => void;
 }
 
 export interface ConnectFlowResult {
@@ -137,6 +139,7 @@ async function finish(o: ConnectFlowOptions, choice: WalletOption, reason: Choic
   const { cw, challenge: folded } = await openForSignIn(choice, signIn, () => o.post(o.challengeUrl!, {}) as unknown as Promise<Challenge>, {
     challengeNeedsIdentityKey: o.challengeNeedsIdentityKey,
   });
+  o.onOpened?.(cw);
   let handle = cw.handle ?? null;
   let paymail = cw.paymail ?? null;
   let identityKey = cw.identityKey;
@@ -164,7 +167,10 @@ async function finish(o: ConnectFlowOptions, choice: WalletOption, reason: Choic
   if (o.remember && isExplicitPick(choice, reason)) rememberWalletChoice(choice);
   // 0.7.0: the identity keys known on this origin (public keys), for Metanet's known-key-only silent attempt. ONLY a
   // key that proved itself to the site's verify route: a plain connect (no sign-in) proves nothing about the person.
-  if (o.remember && signedIn) rememberKnownIdentityKey(identityKey);
+  if (o.remember && signedIn) {
+    rememberKnownIdentityKey(identityKey);
+    rememberSignedWith(choice, identityKey);
+  }
   reportAttempt(o.onAttempt, attemptFor(choice, signedIn ? 'signed-in' : 'connected', started));
   return { connected: cw, identityKey, handle, paymail, signedIn, walletType: walletTypeOf(choice), substrate: substrateOf(choice), reason };
 }

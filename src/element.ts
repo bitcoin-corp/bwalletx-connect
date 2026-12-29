@@ -70,7 +70,7 @@ import { bindPrewarm, discoverBwalletX, DEFAULT_DISCOVER_MS, RDNS_EXTENSION, RDN
 import { brc100Option, discoverWallets, type WalletOption } from './wallets.js';
 import {
   attemptFor, forgetWalletChoice, hasBwalletX, isExplicitPick, matchRemembered, needsBwalletX, otherDetected, outcomeOf,
-  rememberWalletChoice, rememberedWalletChoice, substrateOf, tapGoesElsewhere, walletTypeOf, BWALLETX_TYPE, type AttemptOutcome, type ChoiceReason,
+  rememberSignedWith, rememberWalletChoice, rememberedWalletChoice, substrateOf, tapGoesElsewhere, walletTypeOf, BWALLETX_TYPE, type AttemptOutcome, type ChoiceReason,
 } from './choice.js';
 import { chooseWallet, pairingModal } from './modal.js';
 import { signInAndVerify, type Challenge } from './signin.js';
@@ -79,7 +79,9 @@ import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
-import { hasReturnFragment, onPageWake, resumeReturnedPairing } from './pair.js';
+import { AfterReturn, readAgain } from './after-return.js';
+import { connectedAs } from './same-account.js';
+import { hasReturnFragment, leavePairing, notePairing, onAnotherWallet, onPageWake, resumeConnect } from './pair.js';
 import {
   metanetOffered, metanetOption, rememberKnownIdentityKey, silentAttemptUsed, METANET_LABEL, METANET_NOTE, METANET_REMEMBERED_NOTE,
   METANET_OPTION_ID, METANET_TYPE, NOT_YOU_LABEL, warnIfNoLogout,
@@ -301,6 +303,8 @@ function createClass(): CustomElementConstructor {
     #pendingLabel = PENDING_LABEL;
     /** The wallet type signed in with here (0.6.0), for the Switch note. */
     #signedType: string | null = null;
+    /** The wallet that signed in here. */
+    #wallet: object | null = null;
     #menu: { host: HTMLElement; close: (focusChip?: boolean) => void } | null = null;
     /** (0.7.0) A Metanet sign-in (tapped or silent) is in flight. */
     #viaMetanet = false;
@@ -316,15 +320,38 @@ function createClass(): CustomElementConstructor {
       if (!this.#controlled && this.#stateful) warnIfNoLogout({ verifyUrl: this.#attr('verify-url'), logoutUrl: this.#attr('logout-url'), where: '<bwalletx-signin>' });
       this.#render();
       this.#unwake?.();
-      this.#unwake = onPageWake(() => void this.#recheck());
+      const unwake = onPageWake(() => void this.#recheck());
+      const unwatch = onAnotherWallet(() => {
+        if (this.#controlled || this.#busy || this.#phase !== 'signed-in' || this.#byOther) return;
+        // ⚠ Only this page. The site's session and what is stored are the other tab's now.
+        this.#elsewhere = true;
+        this.#signedType = null;
+        this.#account = null;
+        this.#set('signed-out');
+        this.#emit('bwalletx-signed-out');
+      });
+      this.#unwake = () => {
+        unwake();
+        unwatch();
+      };
       // 0.9.0: bWalletX sent the user back here after Connect on the same phone: finish that sign-in first.
-      if (hasReturnFragment())
-        void this.#resumeReturn().then((done) => (done ? undefined : this.#restore().then(() => this.#silentMetanet())));
+      // Inside a provider that is the provider's to do.
+      if (hasReturnFragment() && !this.#controlled)
+        void this.#resumeReturn().finally(() => (this.#finishing = false)).then((done) => (done ? undefined : this.#restore().then(() => this.#silentMetanet())));
       else void this.#restore().then(() => this.#silentMetanet());
     }
     disconnectedCallback() { this.#menu?.close(false); this.#hideTip(); this.#unwake?.(); this.#unwake = null; }
 
     #unwake: (() => void) | null = null;
+    /** Another wallet was connected in another tab: signed out here, until the person connects here again. */
+    #elsewhere = false;
+    /** Signed in with a wallet in this browser, not over a pairing. */
+    #byOther = false;
+    /** The sign-in the wallet came back with is being finished: until then the session may still name who was here before. */
+    #finishing = false;
+    /** Who was shown here last. */
+    #shown: string | null = null;
+    #after = new AfterReturn();
 
     /**
      * (0.9.0) The page has `#bwx=ok&rid=…`: bWalletX returned here after Connect (on a phone, often in a new tab).
@@ -332,22 +359,24 @@ function createClass(): CustomElementConstructor {
      */
     async #resumeReturn(): Promise<boolean> {
       if (!hasReturnFragment()) return false;
-      const r = await resumeReturnedPairing().catch(() => null);
-      if (!r?.login) return false;
-      const { identityKey, nonce, signature } = r.login;
+      this.#finishing = true;
       const verifyUrl = this.#attr('verify-url');
-      let response: { handle?: string; paymail?: string } | null = null;
+      let r: Awaited<ReturnType<typeof resumeConnect>>;
       try {
-        if (verifyUrl) response = await postJson<{ handle?: string; paymail?: string }>(verifyUrl, { identityKey, nonce, signature });
+        r = await resumeConnect({
+          ...(verifyUrl && { verify: ({ identityKey, nonce, signature }) => postJson(verifyUrl, { identityKey, nonce, signature }) }),
+        });
       } catch (error) {
         this.#emit('bwalletx-error', { error });
         return false;
       }
+      if (!r?.signIn) return false;
+      const { identityKey, nonce, signature } = r.signIn;
+      const response = verifyUrl ? ((r.verified ?? null) as { handle?: string; paymail?: string } | null) : null;
       if (verifyUrl) rememberIdentity(identityKey);
+      this.#wallet = r.wallet;
       if (this.#stateful && !this.#controlled) this.#signedIn({ identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null });
       this.#emit('bwalletx-signed-in', { identityKey, method: 'pairing', nonce, signature, response });
-      // The wallet returns to this origin's root (review 22 Nov 2026); go back to the page the sign-in started on.
-      if (r.page && `${location.origin}${location.pathname}` !== r.page) location.replace(r.page);
       return true;
     }
 
@@ -355,15 +384,17 @@ function createClass(): CustomElementConstructor {
      * (0.9.0) The page is back (another tab, or the wallet, may have signed in meanwhile): re-read session-url once,
      * quietly, when signed out and nothing is in flight. No wallet call, no "restoring" flicker.
      */
-    async #recheck() {
+    async #recheck(): Promise<boolean> {
       const url = this.#attr('session-url');
-      if (!url || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return;
+      if (!url || this.#elsewhere || this.#finishing || this.#controlled || !this.#stateful || this.#busy || this.#phase === 'signed-in' || this.#phase === 'restoring') return this.#phase === 'signed-in';
       try {
         const r = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' } });
         const j = (await r.json().catch(() => ({}))) as { identityKey?: string | null; handle?: string | null; paymail?: string | null };
-        if (j.identityKey && !this.#busy && (this.#phase as SigninState) !== 'signed-in') this.#signedIn({ identityKey: j.identityKey, handle: j.handle ?? null, paymail: j.paymail ?? null });
+        if (!j.identityKey || !(await this.#after.accepts(j.identityKey)) || this.#busy || (this.#phase as SigninState) === 'signed-in') return false;
+        this.#signedIn({ identityKey: j.identityKey, handle: j.handle ?? null, paymail: j.paymail ?? null });
+        return true;
       } catch {
-        /* offline: try again next time */
+        return false; // offline: try again next time
       }
     }
     attributeChangedCallback() { if (this.isConnected) this.#render(); }
@@ -420,8 +451,13 @@ function createClass(): CustomElementConstructor {
       this.#render();
     }
 
-    #signedIn(a: SigninAccount) {
+    #signedIn(a: SigninAccount, byOther = false) {
       this.#account = a;
+      this.#byOther = byOther;
+      this.#shown = a.identityKey;
+      this.#after.end();
+      this.#elsewhere = false;
+      void notePairing();
       this.#error = '';
       this.#set('signed-in');
       const lookup = this.#attr('lookup-url');
@@ -666,12 +702,20 @@ function createClass(): CustomElementConstructor {
       this.#menu?.close(false);
       if (!this.#emit('bwalletx-disconnect', { element: this, account: this.account }, true)) return;
       if (this.#controlled) return;
+      connectedAs(this.#wallet, null); // at once: it doesn't pay from here on
+      this.#wallet = null;
       const url = this.#attr('logout-url');
-      if (url) await fetch(url, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined);
+      const out = async () => (url ? await fetch(url, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined) : undefined);
+      // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
+      const { left, posted } = leavePairing();
+      void posted.then((yes) => (yes ? out() : undefined));
+      await Promise.all([out(), left]);
       // A Disconnect means "don't connect me automatically": the remembered wallet goes too (0.6.0).
       if (this.#remember) forgetWalletChoice();
       this.#signedType = null;
       this.#account = null;
+      this.#shown = null;
+      this.#after.end();
       this.#set('signed-out');
       this.#emit('bwalletx-signed-out');
       this.button?.focus();
@@ -798,7 +842,8 @@ function createClass(): CustomElementConstructor {
         return;
       }
       this.#signedType = r.walletType;
-      this.#signedIn({ identityKey: r.identityKey!, handle: r.handle, paymail: r.paymail });
+      this.#wallet = r.connected.wallet;
+      this.#signedIn({ identityKey: r.identityKey!, handle: r.handle, paymail: r.paymail }, true);
       this.#emit('bwalletx-signed-in', { identityKey: r.identityKey, method: 'wallet', nonce: null, signature: null, response: { handle: r.handle, paymail: r.paymail }, silent: true, ms: Date.now() - started });
     }
 
@@ -823,6 +868,7 @@ function createClass(): CustomElementConstructor {
       this.#signedType = walletTypeOf(option);
       if (this.#remember && isExplicitPick(option, reason)) rememberWalletChoice(option);
       if (this.#remember) rememberKnownIdentityKey(identityKey);
+      if (this.#remember && identityKey) rememberSignedWith(option, identityKey);
     }
 
     #attempt(option: WalletOption | null, outcome: AttemptOutcome, started: number) {
@@ -891,6 +937,7 @@ function createClass(): CustomElementConstructor {
       const live = () => run === this.#run;
       this.#notFound = false;
       this.#busy = true;
+      this.#after.start();
       this.#viaMetanet = mode === 'metanet';
       this.#pendingLabel = mode === 'metanet' ? PENDING_LABEL_OTHER : PENDING_LABEL;
       if (own) this.#set('pending');
@@ -977,14 +1024,22 @@ function createClass(): CustomElementConstructor {
         const response = verifyUrl ? (verified as { handle?: string; paymail?: string }) : null;
         // Known only when the site's verify route accepted the signature (verify-url); without it nothing was proved.
         this.#picked(option, reason, verifyUrl ? r.identityKey : null);
-        if (own) this.#signedIn({ identityKey: r.identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null });
+        this.#wallet = wallet;
+        if (own) this.#signedIn({ identityKey: r.identityKey, handle: response?.handle ?? null, paymail: response?.paymail ?? null }, method !== 'pairing');
         this.#attempt(option, 'signed-in', started);
         this.#emit('bwalletx-signed-in', { identityKey: r.identityKey, method, nonce: r.nonce, signature: r.signature, response });
       } catch (error) {
         // 0.9.0: bWalletX returned to a NEW tab, which finished the sign-in: this tab just picks up the session.
         if ((error as { code?: string })?.code === 'RETURNED_IN_ANOTHER_TAB') {
-          if (own) this.#phase = prev;
-          queueMicrotask(() => void this.#recheck());
+          // ⚠ Whoever was here before isn't any more: gone before the session is read, not after.
+          const was = own && prev === 'signed-in';
+          if (own) this.#phase = 'signed-out';
+          this.#account = null;
+          this.#signedType = null;
+          if (was) this.#emit('bwalletx-signed-out');
+          this.#elsewhere = false;
+          const waits = this.#after.begin(this.#shown);
+          void readAgain(() => this.#recheck(), () => this.isConnected && waits());
           return;
         }
         const outcome = outcomeOf(error);

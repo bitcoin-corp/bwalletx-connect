@@ -20,6 +20,8 @@ export const prewarmBwalletX = viaHosted('prewarmBwalletX', discover.prewarmBwal
 
 export const pairBwalletX = viaHosted('pairBwalletX', pair.pairBwalletX);
 export const restorePairing = viaHosted('restorePairing', pair.restorePairing);
+// Always this copy: it is the one that took the return off the address (stripReturnHash keeps the page on it).
+export { resumeConnect } from './pair.js';
 export const resumeReturnedPairing = viaHosted('resumeReturnedPairing', pair.resumeReturnedPairing);
 
 export const signInWithBwalletX = viaHosted('signInWithBwalletX', signin.signInWithBwalletX);

@@ -20,18 +20,20 @@ import {
   type ReactNode,
 } from 'react';
 import type { WalletInterface } from '@bsv/sdk';
-import { clearPairing, hasReturnFragment, onPageWake } from './pair.js';
+import { AfterReturn, readAgain } from './after-return.js';
+import { leavePairing, notePairing, onAnotherWallet, onPageWake, type PairedWallet } from './pair.js';
+import { connectedAs, guarded } from './same-account.js';
 import { declareWalletTheme } from './theme.js';
 import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
 import {
-  attachRemembered, forgetWalletChoice, needsBwalletX, planAutoConnect, rememberedWalletChoice, walletTypeOf,
+  attachRemembered, forgetWalletChoice, needsBwalletX, planAutoConnect, rememberedWalletChoice, signedWith, walletTypeOf,
   type AttemptHook, type RememberedWallet,
 } from './choice.js';
 import type { ConnectedWallet, WalletOption } from './wallets.js';
 import { accountLabel, avatarUrlFor, lookupPaymail, rememberIdentity, signInErrorText } from './account.js';
 import { PaymentError, type BuyTokenRequest, type PayOptions, type PayRequest, type PayResult } from './pay.js';
 import {
-  buyToken, chooseWallet, discoverWallets, pairingModal, pay, pickWallet, resumeReturnedPairing, runConnect, runSilentMetanet,
+  buyToken, chooseWallet, discoverWallets, pairingModal, pay, pickWallet, resumeConnect, runConnect, runSilentMetanet,
   silentAttemptUsed, tip,
 } from './flows.js';
 import { afterHostedSettles } from './runtime.js';
@@ -353,6 +355,31 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   const props = useRef(p);
   props.current = p;
   const payer = useRef<ConnectedWallet['payer']>(null);
+  /**
+   * The account on screen and what pays for it. ⚠ ALWAYS SET TOGETHER, here and nowhere else: one account shown and another
+   * one's wallet paying is the thing that must never happen. `pays`: what pays for exactly this account; null when nothing here does.
+   */
+  const become = useCallback((next: BwalletXState, pays: ConnectedWallet['payer'] = null) => {
+    // ⚠ And the wallet is told whose it has to be: the person can change account in it at any time.
+    if (next.wallet) {
+      if (next.identityKey) connectedAs(next.wallet, next.identityKey);
+      const own = guarded(next.wallet);
+      if (pays === next.wallet) pays = own;
+      next = { ...next, wallet: own };
+    }
+    payer.current = pays;
+    stateRef.current = next;
+    setState(next);
+  }, []);
+  /** Nobody. What the browser remembers about wallets stays. */
+  const nobody = useCallback((): BwalletXState => ({ ...empty, metanetOffered: metanetOffered() }), []);
+  /** Who the site's session says is here. A wallet that is connected stays only when it is this very account's. */
+  const fromSession = useCallback((j: { identityKey: string; handle?: string; paymail?: string }) => {
+    const s = stateRef.current;
+    const theirs = !!s.walletId && !!s.identityKey && s.identityKey.toLowerCase() === j.identityKey.toLowerCase();
+    const base = theirs ? s : { ...nobody(), rememberedWallet: s.rememberedWallet, needsBwalletX: s.walletId ? false : s.needsBwalletX };
+    become({ ...base, status: 'connected', identityKey: j.identityKey, handle: j.handle ?? null, paymail: j.paymail ?? null, signedIn: true, error: null }, theirs ? payer.current : null);
+  }, [become, nobody]);
 
   const fail = useCallback((e: unknown) => {
     const err = e instanceof Error ? e : new Error(String(e));
@@ -374,64 +401,84 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
 
   // 0.9.0: the page is back (iOS froze it while the user was in bWalletX; another tab may have signed in meanwhile):
   // re-read the session, quietly, when not signed in and nothing is in flight. No wallet call.
-  const recheckSession = useRef<(() => void) | null>(null);
+  const recheckSession = useRef<(() => Promise<boolean>) | null>(null);
+  /** Who this page showed last. */
+  const shown = useRef<string | null>(null);
+  if (state.identityKey) shown.current = state.identityKey;
+  const after = useRef(new AfterReturn());
   const statusNow = useRef(state.status);
   statusNow.current = state.status;
   const signedInNow = useRef(state.signedIn);
   signedInNow.current = state.signedIn;
+  const walletNow = useRef(state.walletId);
+  walletNow.current = state.walletId;
+  /** Another wallet was connected in another tab: signed out here, until the person connects here again. */
+  const elsewhere = useRef(false);
+  useEffect(() => onAnotherWallet(() => {
+    if (statusNow.current !== 'connected' || (walletNow.current && walletNow.current !== 'bwalletx-pairing')) return;
+    // ⚠ Only this page. The site's session and what is stored are the other tab's now.
+    elsewhere.current = true;
+    silentRun.current++;
+    become(nobody());
+  }), [become, nobody]);
   useEffect(() => {
     const url = p.sessionUrl;
     if (!url) return;
     let live = true;
-    const recheck = () => {
-      if (!live || signedInNow.current || statusNow.current === 'connecting' || statusNow.current === 'restoring') return;
-      fetch(url, { credentials: 'same-origin' })
-        .then((r) => r.json())
-        .then((j: { identityKey?: string | null; handle?: string; paymail?: string }) => {
-          if (!live || !j.identityKey || signedInNow.current) return;
-          setState((s) => ({ ...s, status: 'connected', identityKey: j.identityKey!, handle: j.handle ?? null, paymail: j.paymail ?? null, signedIn: true }));
-        })
-        .catch(() => undefined);
+    const idle = () => live && !elsewhere.current && !signedInNow.current && statusNow.current !== 'connecting' && statusNow.current !== 'restoring';
+    /** True when somebody is shown now. */
+    const recheck = async () => {
+      if (!idle()) return signedInNow.current;
+      const j = (await (await fetch(url, { credentials: 'same-origin' })).json()) as { identityKey?: string | null; handle?: string; paymail?: string };
+      if (!j.identityKey || !(await after.current.accepts(j.identityKey)) || !idle()) return false;
+      await notePairing();
+      if (!idle()) return false;
+      fromSession({ ...j, identityKey: j.identityKey });
+      return true;
     };
     recheckSession.current = recheck;
-    const off = onPageWake(recheck);
+    const off = onPageWake(() => void recheck().catch(() => undefined));
     return () => {
       live = false;
       off();
       recheckSession.current = null;
     };
-  }, [p.sessionUrl]);
+  }, [p.sessionUrl, fromSession]);
 
   // 0.9.0: bWalletX sent the user back here after Connect on the same phone (#bwx=ok&rid=…, often a NEW tab): finish
   // the pairing saved for that rid and post the sign-in folded into Connect to verifyUrl.
   useEffect(() => {
-    if (!hasReturnFragment()) return;
     let live = true;
-    void resumeReturnedPairing()
-      .then(async (r) => {
+    // One attempt for each page load, whatever mounts twice (React's development mode does).
+    void resumeConnect({
+      verify: async (login) => {
+        const c = props.current;
+        if (!c.verifyUrl) return {};
+        const verified = await postJson(c.verifyUrl, { identityKey: login.identityKey, nonce: login.nonce, signature: login.signature });
+        rememberIdentity(login.identityKey);
+        return verified;
+      },
+    })
+      .then((r) => {
         if (!live || !r) return;
         const c = props.current;
-        let verified: Record<string, unknown> = {};
-        if (r.login && c.verifyUrl) {
-          verified = await postJson(c.verifyUrl, { identityKey: r.login.identityKey, nonce: r.login.nonce, signature: r.login.signature });
-          rememberIdentity(r.login.identityKey);
-        }
-        if (!live) return;
-        payer.current = r.wallet;
-        setState((s) => ({
+        const verified = (r.verified ?? {}) as Record<string, unknown>;
+        const s = stateRef.current;
+        const same = !!r.identityKey && r.identityKey === s.identityKey;
+        become({
           ...s,
           status: 'connected',
-          identityKey: r.login?.identityKey ?? s.identityKey,
-          handle: (verified.handle as string | undefined) ?? s.handle,
-          paymail: (verified.paymail as string | undefined) ?? s.paymail,
+          // ⚠ This wallet's own account, or none: never the one that was shown before.
+          identityKey: r.identityKey,
+          handle: (verified.handle as string | undefined) ?? (same ? s.handle : null),
+          paymail: (verified.paymail as string | undefined) ?? (same ? s.paymail : null),
           wallet: r.wallet,
           walletId: 'bwalletx-pairing',
           walletType: 'bwalletx',
-          signedIn: !!(r.login && c.verifyUrl) || s.signedIn,
+          signedIn: !!(r.signIn && c.verifyUrl) || (s.signedIn && same),
           error: null,
-        }));
-        // The wallet returns to this origin's root (review 22 Nov 2026); go back to the page the sign-in started on.
-        if (r.page && typeof location !== 'undefined' && `${location.origin}${location.pathname}` !== r.page) location.replace(r.page);
+        }, r.wallet);
+        // The wallet returns to this origin's root (review 22 Nov 2026); resumeConnect goes on to the page they started on.
       })
       .catch((e) => {
         if (live) fail(e);
@@ -439,7 +486,7 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
     return () => {
       live = false;
     };
-  }, [fail]);
+  }, [fail, become]);
 
   useEffect(() => {
     const url = p.sessionUrl;
@@ -451,21 +498,27 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
       .then((j: { identityKey?: string | null; handle?: string; paymail?: string }) => {
         if (!live) return;
         sessionChecked.current = true;
-        setState((s) =>
-          j.identityKey
-            ? { ...s, status: 'connected', identityKey: j.identityKey, handle: j.handle ?? null, paymail: j.paymail ?? null, signedIn: true }
-            : { ...s, status: s.status === 'restoring' ? 'idle' : s.status },
-        );
+        // A wallet was connected while this was read, of whatever kind: this is the answer from before that.
+        const s = stateRef.current;
+        if (j.identityKey && !s.walletId) {
+          void notePairing();
+          fromSession({ ...j, identityKey: j.identityKey });
+        } else setState((s) => ({ ...s, status: s.status === 'restoring' ? (s.walletId ? 'connected' : 'idle') : s.status }));
       })
       .catch(() => {
         if (!live) return;
         sessionChecked.current = true;
-        setState((s) => ({ ...s, status: s.status === 'restoring' ? 'idle' : s.status }));
+        setState((s) => ({ ...s, status: s.status === 'restoring' ? (s.walletId ? 'connected' : 'idle') : s.status }));
       });
     return () => {
       live = false;
     };
-  }, [p.sessionUrl]);
+  }, [p.sessionUrl, fromSession]);
+
+  /** Goes up with each Disconnect: a connect that began before it lands nobody. */
+  const outs = useRef(0);
+  /** A sign-in on its way to the verify route: Disconnect ends the session it makes. */
+  const verifying = useRef<Promise<unknown> | null>(null);
 
   const listWallets = useCallback(async () => {
     const c = props.current;
@@ -482,9 +535,33 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
   const connect = useCallback(
     async (opts: { walletId?: string; chooser?: boolean; bwalletx?: boolean; metanet?: boolean } = {}) => {
       const c = props.current;
+      const from = outs.current;
+      const over = () => outs.current !== from;
+      let opened: ConnectedWallet | null = null;
+      const post = async (url: string, body: unknown) => {
+        if (over()) throw new Error('cancelled');
+        const sent = postJson(url, body);
+        if (url === c.verifyUrl) {
+          const mine = sent.catch(() => undefined).then(() => void (verifying.current === mine && (verifying.current = null)));
+          verifying.current = mine;
+        }
+        const j = await sent;
+        if (over()) throw new Error('cancelled');
+        return j;
+      };
+      /** Disconnected meanwhile: the wallet this opened is let go of, and nothing of it stays. */
+      const drop = async () => {
+        const w = opened?.wallet as (WalletInterface & Partial<PairedWallet>) | null | undefined;
+        if (!w || stateRef.current.wallet === guarded(w)) return; // or a later connect has it
+        connectedAs(w, null);
+        if (c.rememberChoice !== false && !stateRef.current.walletId) forgetWalletChoice();
+        if (opened!.kind === 'pairing') await w.forget?.();
+      };
+      after.current.start();
       setState((s) => ({ ...s, status: 'connecting', error: null }));
       try {
         const list = opts.metanet ? [] : await listWallets();
+        if (over()) return null;
         const fast = c.fastPath !== false;
         const r = await runConnect({
           list,
@@ -501,15 +578,21 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
           challengeUrl: c.challengeUrl,
           verifyUrl: c.verifyUrl,
           challengeNeedsIdentityKey: c.challengeNeedsIdentityKey,
-          post: postJson,
+          post,
+          onOpened: (cw) => (opened = cw),
         });
+        if (over()) {
+          await drop();
+          return null;
+        }
         if (!r) {
           setState((s) => ({ ...s, status: s.identityKey && s.signedIn ? 'connected' : 'idle' }));
           return null;
         }
         const cw = r.connected;
-        payer.current = cw.payer;
-        setState({
+        elsewhere.current = false;
+        after.current.end();
+        become({
           status: 'connected',
           identityKey: r.identityKey,
           handle: r.handle,
@@ -523,13 +606,20 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
           rememberedWallet: c.rememberChoice !== false ? rememberedWalletChoice() : null,
           needsBwalletX: needsBwalletX(r.walletType),
           metanetOffered: metanetOffered(),
-        });
-        return { ...cw, identityKey: r.identityKey, handle: r.handle ?? undefined, paymail: r.paymail ?? undefined };
+        }, cw.payer);
+        return { ...cw, wallet: stateRef.current.wallet, payer: payer.current, identityKey: r.identityKey, handle: r.handle ?? undefined, paymail: r.paymail ?? undefined };
       } catch (e) {
+        if (over()) {
+          await drop();
+          return null;
+        }
         // 0.9.0: bWalletX returned to a NEW tab, which finished the sign-in: pick up the session here.
         if ((e as { code?: string })?.code === 'RETURNED_IN_ANOTHER_TAB') {
-          setState((s) => ({ ...s, status: s.identityKey && s.signedIn ? 'connected' : 'idle' }));
-          setTimeout(() => recheckSession.current?.(), 50); // after the idle state renders
+          // Whoever was here before isn't any more: that tab's account is the site's now.
+          elsewhere.current = false;
+          const waits = after.current.begin(shown.current);
+          become(nobody());
+          void readAgain(async () => (await recheckSession.current?.()) ?? true, waits);
           return null;
         }
         if ((e as Error)?.message === 'cancelled') {
@@ -539,19 +629,33 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
         throw fail(e);
       }
     },
-    [fail, listWallets],
+    [fail, listWallets, become, nobody],
   );
 
   const disconnect = useCallback(async () => {
     const c = props.current;
-    if (c.logoutUrl) await postJson(c.logoutUrl, {}).catch(() => {});
-    if (state.walletId === 'bwalletx-pairing') await clearPairing();
+    const out = async () => (c.logoutUrl ? await postJson(c.logoutUrl, {}).catch(() => {}) : undefined);
+    outs.current++;
+    const posting = verifying.current;
     // A Disconnect means "don't connect me automatically": the remembered wallet goes too.
     if (c.rememberChoice !== false) forgetWalletChoice();
-    silentRun.current++;
-    payer.current = null;
-    setState({ ...empty, metanetOffered: metanetOffered() });
-  }, [state.walletId]);
+    // ⚠ First of all nobody is here and nothing pays: what follows takes a moment.
+    const over = () => {
+      silentRun.current++;
+      shown.current = null;
+      after.current.end();
+      connectedAs(stateRef.current.wallet, null);
+      become(nobody());
+    };
+    over();
+    // Whatever is on screen, the pairing this page uses ends too.
+    const { left, posted } = leavePairing();
+    // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
+    void posted.then((yes) => (yes ? out() : undefined));
+    await Promise.all([out(), left, posting?.then(out)]);
+    // The session may have been read meanwhile, from before it ended. A new connect stays.
+    if (statusNow.current !== 'connecting' && !stateRef.current.walletId) over();
+  }, [become, nobody]);
 
   const switchToBwalletX = useCallback(() => connect({ bwalletx: true }), [connect]);
   const connectMetanet = useCallback(() => connect({ metanet: true }), [connect]);
@@ -579,26 +683,25 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
 
   // 0.6.0 auto-connect: signed in from the session cookie, wallet not attached yet → pick up the remembered wallet by
   // discovery alone (no wallet call, no prompt, no localhost). Anything that would ask the wallet waits for a tap.
-  const sessionOnly = state.status === 'connected' && state.signedIn && !state.wallet;
+  const sessionOnly = state.status === 'connected' && state.signedIn && !state.walletId;
   useEffect(() => {
     const c = props.current;
     if (!sessionOnly || c.autoConnect === false || c.rememberChoice === false || c.fastPath === false) return;
     const plan = planAutoConnect({ remembered: rememberedWalletChoice(), signedIn: true });
-    if (plan.action !== 'attach' || !plan.remembered) return;
+    const remembered = plan.remembered;
+    // ⚠ Only the wallet this very account signed in with: any other one would pay for somebody else.
+    if (plan.action !== 'attach' || !remembered || !signedWith(remembered, state.identityKey)) return;
     let live = true;
-    void attachRemembered(plan.remembered, { ms: c.discoverMs }).then((opt) => {
+    void attachRemembered(remembered, { ms: c.discoverMs }).then((opt) => {
       if (!live || !opt?.wallet) return;
-      payer.current = opt.wallet;
-      setState((s) =>
-        s.status === 'connected' && !s.wallet
-          ? { ...s, wallet: opt.wallet!, walletId: opt.id, walletType: walletTypeOf(opt), needsBwalletX: needsBwalletX(walletTypeOf(opt)) }
-          : s,
-      );
+      const s = stateRef.current;
+      if (s.status !== 'connected' || s.walletId || !signedWith(remembered, s.identityKey)) return;
+      become({ ...s, wallet: opt.wallet, walletId: opt.id, walletType: walletTypeOf(opt), needsBwalletX: needsBwalletX(walletTypeOf(opt)) }, opt.wallet);
     });
     return () => {
       live = false;
     };
-  }, [sessionOnly]);
+  }, [sessionOnly, state.identityKey, become]);
 
   // 0.7.0 rule 4: Metanet Desktop remembered here → ONE silent attempt per page load (2 s, a known identity key only).
   // With a session: attach the wallet if it is the session's key. Without: sign in with the signature alone. Any stop
@@ -633,24 +736,25 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
         return;
       }
       const cw = r.connected;
-      payer.current = cw.payer;
-      setState((s) => ({
+      const s = stateRef.current;
+      const same = r.identityKey === s.identityKey;
+      become({
         ...s,
         status: 'connected',
         identityKey: r.identityKey,
-        handle: r.handle ?? s.handle,
-        paymail: r.paymail ?? s.paymail,
+        handle: r.handle ?? (same ? s.handle : null),
+        paymail: r.paymail ?? (same ? s.paymail : null),
         wallet: cw.wallet,
         walletId: cw.optionId,
         walletType: r.walletType,
         transitional: false,
-        signedIn: r.signedIn || s.signedIn,
+        signedIn: r.signedIn || (s.signedIn && same),
         error: null,
         rememberedWallet: rememberedWalletChoice(),
         needsBwalletX: true,
-      }));
+      }, cw.payer);
     });
-  }, [silentReady, sessionOnly]);
+  }, [silentReady, sessionOnly, become]);
 
   // Best-effort paymail for the badge when the server did not send one (pay.bwallet.space lookup by key).
   useEffect(() => {

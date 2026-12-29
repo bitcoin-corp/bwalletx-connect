@@ -73,9 +73,15 @@ export type ReadyLogin = { k: string; sig: string };
 
 /** Plaintext messages inside encrypted frames. */
 export type PairMessage =
-  | { t: 'req'; id: string; action: string; params: unknown }
-  | { t: 'res'; id: string; result?: unknown; error?: { code: string; message: string } }
-  | { t: 'ready'; wcv?: 2; nc?: string; login?: ReadyLogin; ls?: 1 }
+  /**
+   * `createActionFor` and `signActionFor`: createAction and signAction, same params, that only the account `forAccount` (its
+   * identity key) may do, and only before `until` (whole unix seconds, give or take a minute for the clocks). ⚠ Never `forAccount` with any
+   * other action: a wallet that doesn't know it would pay from whichever account is open. It refuses these two names.
+   */
+  | { t: 'req'; id: string; action: string; params: unknown; forAccount?: string; until?: number }
+  | { t: 'res'; id: string; result?: unknown; error?: { code: string; message: string; class?: string } }
+  /** `forAccount: 1`: this wallet refuses a request that is for another account than the one that is open. */
+  | { t: 'ready'; wcv?: 2; nc?: string; login?: ReadyLogin; ls?: 1; forAccount?: 1 }
   | { t: 'ping' }
   | { t: 'close'; reason: string };
 

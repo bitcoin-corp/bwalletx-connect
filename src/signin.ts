@@ -1,7 +1,8 @@
-import type { WalletInterface, WalletProtocol } from '@bsv/sdk';
+import { ProtoWallet, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import { discoverBwalletX, DEFAULT_DISCOVER_MS } from './discover.js';
-import { pairBwalletX, restorePairing, type PairingOptions } from './pair.js';
+import { accepted, connectingAgain, pairBwalletX, provedIdentity, restorePairing, type PairedWallet, type PairingOptions } from './pair.js';
 import { loginMessageFor } from './protocol.js';
+import { connectedAs } from './same-account.js';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
 
 /** Security level 2, a protocol name used for nothing else. */
@@ -93,9 +94,19 @@ export interface SignInResult {
   wallet: WalletInterface;
 }
 
+type OpenOptions = Pick<SignInOptions, 'wallet' | 'pairing' | 'reusePairing' | 'discoverMs' | 'onStatus'>;
+
 /** Find a wallet: extension or in-app browser first, then a stored pairing, then a new pairing. */
-export async function connectBwalletX(
-  opts: Pick<SignInOptions, 'wallet' | 'pairing' | 'reusePairing' | 'discoverMs' | 'onStatus'> = {},
+export async function connectBwalletX(opts: OpenOptions = {}): Promise<{ wallet: WalletInterface; method: SignInMethod }> {
+  const r = await openWallet(opts);
+  if (r.method === 'pairing') connectingAgain(r.wallet);
+  return r;
+}
+
+/** `login`: the sign-in to fold into a new pairing, asked for only when it comes to that. */
+export async function openWallet(
+  opts: OpenOptions,
+  login?: () => Promise<PairingOptions['login']>,
 ): Promise<{ wallet: WalletInterface; method: SignInMethod }> {
   const status = (s: SignInStatus) => {
     try {
@@ -114,7 +125,11 @@ export async function connectBwalletX(
     status('opening');
     return { wallet: found.wallet, method: found.method };
   }
-  if (opts.reusePairing !== false) {
+  // Same phone: the sign-in goes with Connect, on one card, and the wallet comes back. Through a stored pairing it would
+  // wait in an app that is in the background.
+  let folded = opts.pairing?.login;
+  if (!folded && login && opts.pairing?.returnTo) folded = await login();
+  if (opts.reusePairing !== false && !(folded && opts.pairing?.returnTo)) {
     const restored = await restorePairing(opts.pairing ?? {});
     if (restored) {
       status('opening');
@@ -125,7 +140,8 @@ export async function connectBwalletX(
     throw Object.assign(new Error('bWalletX was not found in this browser'), { code: 'NOT_FOUND' });
   }
   status('pairing');
-  return { wallet: await pairBwalletX(opts.pairing), method: 'pairing' };
+  folded ??= await login?.();
+  return { wallet: await pairBwalletX(folded ? { ...opts.pairing, login: folded } : opts.pairing), method: 'pairing' };
 }
 
 /**
@@ -162,7 +178,25 @@ export function challengeWantsIdentityKey(e: unknown): boolean {
  *      into one approval. With `identityKey` (already connected) only createSignature is asked for.
  */
 export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInResult> {
-  const { wallet, method } = await connectBwalletX(opts);
+  const r = await signIn(opts);
+  connectedAs(r.wallet, r.identityKey);
+  return r;
+}
+
+async function signIn(opts: SignInOptions): Promise<SignInResult> {
+  let early: Challenge | null = null;
+  const fold = async () => {
+    const origin = opts.pairing?.origin ?? (typeof location !== 'undefined' ? location.origin : '');
+    if (opts.challengeNeedsIdentityKey || !origin) return undefined;
+    // A server that wants the key first, or doesn't answer now: the usual order, below.
+    early ??= await opts.challenge(opts.identityKey).catch(() => null);
+    return foldableLogin(early, origin);
+  };
+  const { wallet, method } = await openWallet(opts, fold);
+  const signedIn = (wallet as Partial<PairedWallet>).signedIn;
+  const asked = early as Challenge | null;
+  if (signedIn && asked && signedIn.nonce === asked.keyID)
+    return over(asked, { identityKey: signedIn.identityKey, signature: signedIn.signature, nonce: asked.nonce, method, wallet });
   if (method !== 'pairing' && !opts.skipWaitForAuthentication) await waitIfLocked(wallet);
   const status = () => {
     try {
@@ -185,7 +219,7 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
     status();
     const c = await atStage('challenge', () => opts.challenge(identityKey));
     const { signature } = await atStage('signature', () => sign(c));
-    return { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet };
+    return over(c, { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet });
   };
 
   if (opts.challengeNeedsIdentityKey && !opts.identityKey) return keyFirst();
@@ -193,6 +227,7 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
   // One sheet: the challenge comes first (no wallet call), then the key and the signature are asked for together.
   let c: Challenge;
   try {
+    // ⚠ A new one: the one that went with the pairing is as old as the person took to approve, and may have run out.
     c = await atStage('challenge', () => opts.challenge(opts.identityKey));
   } catch (e) {
     if (!opts.identityKey && challengeWantsIdentityKey(e)) return keyFirst();
@@ -205,7 +240,7 @@ export async function signInWithBwalletX(opts: SignInOptions): Promise<SignInRes
       : atStage('identity', () => wallet.getPublicKey({ identityKey: true })),
     atStage('signature', () => sign(c)),
   ]);
-  return { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet };
+  return over(c, { identityKey, signature: Array.from(signature), nonce: c.nonce, method, wallet });
 }
 
 export interface SignInAndVerifyOptions extends SignInOptions {
@@ -219,18 +254,47 @@ export interface SignInAndVerifyOptions extends SignInOptions {
   identityKeyHint?: string;
 }
 
-/** signInWithBwalletX + your verify route, with the identity-hint fallback. */
+/** What each result was signed over. */
+const signedOver = new WeakMap<SignInResult, Challenge>();
+const over = (c: Challenge, r: SignInResult): SignInResult => (signedOver.set(r, { ...c }), r);
+/** Did this key really make that signature? Checked here as the server does, because a site may say no in its own way. */
+async function reallySigned(r: SignInResult): Promise<boolean> {
+  const c = signedOver.get(r);
+  if (!c) return false;
+  try {
+    const { valid } = await new ProtoWallet('anyone').verifySignature({
+      protocolID: c.protocolID ?? LOGIN_PROTOCOL,
+      keyID: c.keyID,
+      counterparty: r.identityKey,
+      data: Utils.toArray(c.message, 'utf8'),
+      signature: r.signature,
+    });
+    return !!valid;
+  } catch {
+    return false;
+  }
+}
+
+/** signInWithBwalletX + your verify route, with the identity-hint fallback. A route that answers `{ ok: false }` said no. */
 export async function signInAndVerify(opts: SignInAndVerifyOptions): Promise<{ result: SignInResult; verified: Record<string, unknown> }> {
   const hinted = !opts.identityKey && !!opts.identityKeyHint;
-  const r = await signInWithBwalletX({ ...opts, identityKey: opts.identityKey ?? opts.identityKeyHint });
-  try {
-    return { result: r, verified: await atStage('verify', () => opts.verify(r)) };
-  } catch (e) {
-    const status = (e as { status?: number })?.status;
-    if (!hinted || status !== 401) throw e;
-    const again = await signInWithBwalletX({ ...opts, wallet: r.wallet, identityKey: undefined, skipWaitForAuthentication: true });
-    return { result: again, verified: await atStage('verify', () => opts.verify(again)) };
+  const check = async (result: SignInResult) => {
+    const verified = await atStage('verify', async () => accepted(await opts.verify(result)));
+    // ⚠ Whose wallet a pairing is with is only taken from a signature that was checked here.
+    if (await reallySigned(result)) provedIdentity(result.wallet, result.identityKey);
+    connectedAs(result.wallet, result.identityKey); // only now: a sign-in that is refused changes nothing
+    return { result, verified };
+  };
+  const r = await signIn({ ...opts, identityKey: opts.identityKey ?? opts.identityKeyHint });
+  // The key was only remembered, and it isn't the one that signed: another account is active in the wallet now.
+  if (!hinted || (await reallySigned(r))) {
+    try {
+      return await check(r);
+    } catch (e) {
+      if (!hinted || (e as { status?: number })?.status !== 401) throw e;
+    }
   }
+  return check(await signIn({ ...opts, wallet: r.wallet, identityKey: undefined, skipWaitForAuthentication: true }));
 }
 
 /** Where a sign-in failed: the wallet's identity prompt, the site's challenge endpoint, or the wallet's signature. */

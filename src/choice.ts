@@ -228,6 +228,27 @@ export function rememberedWalletChoice(): RememberedWallet | null {
 /** Forget the remembered wallet (Disconnect does this). */
 export function forgetWalletChoice(): void {
   rememberWalletChoice(null);
+  rememberSignedWith(null, null);
+}
+
+/** Which account (a public key) signed in last with a wallet of this browser, and with which kind. Beside the choice, never in it. */
+export const SIGNED_WITH_KEY = 'bwx:wallet-key';
+export function rememberSignedWith(o: WalletOption | null, key: string | null): void {
+  try {
+    if (!o || !key || !KEY_LIKE.test(key)) return void globalThis.localStorage?.removeItem(SIGNED_WITH_KEY);
+    globalThis.localStorage?.setItem(SIGNED_WITH_KEY, JSON.stringify({ type: walletTypeOf(o), substrate: substrateOf(o), key: key.toLowerCase() }));
+  } catch {
+    /* storage blocked */
+  }
+}
+/** Is the remembered wallet the one this account signed in with? ⚠ Only then may it pay for it without a new connect. */
+export function signedWith(r: RememberedWallet, key: string | null): boolean {
+  try {
+    const j = JSON.parse(globalThis.localStorage?.getItem(SIGNED_WITH_KEY) ?? 'null') as { type?: unknown; substrate?: unknown; key?: unknown } | null;
+    return !!key && !!j && j.type === r.type && j.substrate === r.substrate && j.key === key.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 /** True when this wallet type is not bWalletX: show "Some features need bWalletX · Switch". */

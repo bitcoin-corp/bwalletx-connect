@@ -2,6 +2,7 @@
  * The signed-in account as the badge shows it: paymail (best-effort lookup by identity key), a $handle label, a short
  * key when there is no paymail, and the bAvatar picture (gold by default, generated for any key).
  */
+import { declined, errorCode, errorText } from './refusal.js';
 
 export const PAYMAIL_LOOKUP_URL = 'https://pay.bwallet.space/api/paymail/lookup?key=';
 export const BAVATAR_URL = 'https://chat.bwalletx.com/api/bavatar/';
@@ -41,12 +42,17 @@ export function lookupPaymail(identityKey: string, url: string = PAYMAIL_LOOKUP_
   return p;
 }
 
-/** True when the user said no in the wallet (BRC-100 denial, or a picker / sheet closed). */
+/** What this package itself says when a sheet is closed, or pairing is declined on the phone; and how other wallets say no. */
+const CLOSED_TEXT = /^(cancelled|Pairing was declined in bWalletX|(the )?user (denied|rejected|declined|cancell?ed|dismissed)( the request)?\.?)$/i;
+
+/**
+ * True when the user said no in the wallet (BRC-100 denial, or a picker / sheet closed). False for a payment that may have been
+ * sent, whatever its words are.
+ */
 export function isUserRejection(e: unknown): boolean {
-  const code = (e as { code?: unknown } | null)?.code;
-  if (code === 'ERR_PERMISSION_DENIED' || code === 4001) return true;
-  const msg = e instanceof Error ? e.message : String(e ?? '');
-  return /denied|reject|cancel|declin|refused|not now|user closed/i.test(msg);
+  const code = errorCode(e);
+  if (code === 'WALLET_REJECTED' || code === 'user_rejected') return true; // PaymentError and AccessError have looked already
+  return declined(e) || (code === undefined && CLOSED_TEXT.test(errorText(e)));
 }
 
 /** One plain line for an error: "Sign-in cancelled" for a no in the wallet, otherwise the gist. */
@@ -55,6 +61,8 @@ export function signInErrorText(e: unknown): string {
   // 0.7.0: the Metanet option says the one thing to fix ("Open it, then try again").
   if ((e as { name?: unknown } | null)?.name === 'MetanetUnreachableError') return (e as Error).message;
   const code = (e as { code?: unknown } | null)?.code;
+  if (code === 'TOP_PAGE_NEEDED') return 'Open this page on its own to sign in, not inside another page';
+  if (code === 'ANOTHER_WALLET') return 'Another wallet was connected in another tab. Connect again here';
   if (code === 'NOT_FOUND') return 'bWalletX was not found in this browser';
   const msg = e instanceof Error ? e.message : String(e ?? '');
   if (/lock/i.test(msg)) return 'Your wallet is locked. Unlock it and try again';

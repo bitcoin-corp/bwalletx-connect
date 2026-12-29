@@ -19,6 +19,7 @@
  *      whatever the site's own call needs (the sign-in signature). No protocol permission requests at connect, and the
  *      calls go one at a time: two prompts at once is how Metanet Desktop froze on a "Trust" sheet (6 Nov 2026).
  */
+import { connectedAs } from './same-account.js';
 import { WalletClient, type WalletInterface } from '@bsv/sdk';
 import { asWalletInterface, type Brc100Wallet } from './wallet-like.js';
 import { rememberedIdentity } from './account.js';
@@ -143,6 +144,7 @@ export function metanetOption(o: MetanetOptions = {}): WalletOption {
       opt.wallet = wallet;
       await waitIfLocked(wallet);
       const { publicKey } = await wallet.getPublicKey({ identityKey: true });
+      connectedAs(wallet, publicKey);
       return { wallet, payer: wallet, identityKey: publicKey, optionId: opt.id, kind: 'brc100' };
     },
   };

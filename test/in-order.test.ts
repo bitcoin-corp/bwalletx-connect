@@ -2,6 +2,8 @@ import { PrivateKey } from '@bsv/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pairBwalletX, restorePairing, type PairStorage } from '../src/pair';
 import { SEAL_LIMIT, Sealer, deriveSession, isSealed, newChannel, type PairMessage, type SealedFrame } from '../src/protocol';
+import { pay, type PaymentError } from '../src/pay';
+import { WALLET_FAILURES } from './wallet-errors';
 import { FakeRelay } from './fake-relay';
 import { fakePhone, type FakePhoneOptions } from './phone';
 
@@ -339,6 +341,45 @@ it('parameters that cannot be turned into text fail at once, and nothing else do
   expect(phone.requests).toEqual(['createAction']);
 });
 
+it('an error whose code says whether a payment was sent carries that, and pay() passes it on', async () => {
+  const { phone, wallet } = await paired({ slowActions: true, slow: ['getPublicKey', 'signAction'] }, 60_000);
+  const answer = async (code: string, message: string) => {
+    const n = phone.ids.length;
+    await vi.waitFor(() => expect(phone.ids.length).toBeGreaterThan(n));
+    phone.ws!.send(JSON.stringify(await phone.sealer!.seal({ t: 'res', id: phone.ids.at(-1)!, error: { code, message } })));
+  };
+  for (const code of ['ERR_UNCERTAIN_DELIVERY', 'ERR_SEND_QUEUED', 'ERR_REPEAT_PAYMENT', 'WERR_STORAGE_MAYBE_SENT', 'ERR_WALLET_UNREACHABLE', 'ERR_WALLET_UNAVAILABLE']) {
+    void answer(code, 'Broadcast rejected: timeout');
+    await expect(wallet.createAction({ description: 'x' })).rejects.toMatchObject({ code, maybeSent: true });
+    void answer(code, 'Broadcast rejected: timeout');
+    await expect(wallet.signAction({ reference: 'AAAA', spends: {} })).rejects.toMatchObject({ code, maybeSent: true });
+    void answer(code, 'The user aborted a request.');
+    await expect(pay(wallet, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })).rejects.toMatchObject({ code: 'WALLET_ERROR', maybeSent: true });
+  }
+  for (const code of ['ERR_PERMISSION_DENIED', 'ERR_WALLET_LOCKED']) {
+    void answer(code, 'x');
+    await expect(wallet.createAction({ description: 'x' })).rejects.toMatchObject({ code, maybeSent: false });
+  }
+  void answer('ERR_INTERNAL', 'x');
+  expect(await wallet.createAction({ description: 'x' }).catch((e: object) => e)).not.toHaveProperty('maybeSent');
+  void answer('ERR_PERMISSION_DENIED', 'x');
+  expect(await wallet.getPublicKey({ identityKey: true }).catch((e: object) => e)).not.toHaveProperty('maybeSent');
+});
+
+it('a paired wallet: what each of its errors means for a payment, and it is asked only once', async () => {
+  const { phone, wallet } = await paired({ slowActions: true, slow: ['getPublicKey'] }, 60_000);
+  for (const [name, error, code, maybeSent] of WALLET_FAILURES) {
+    const n = phone.ids.length;
+    const paying = pay(wallet, { to: PrivateKey.fromRandom().toAddress(), sats: 1 }).catch((e: PaymentError) => e);
+    await vi.waitFor(() => expect(phone.ids.length).toBe(n + 1));
+    phone.ws!.send(JSON.stringify(await phone.sealer!.seal({ t: 'res', id: phone.ids.at(-1)!, error })));
+    const e = (await paying) as PaymentError;
+    expect([name, e.code, e.maybeSent]).toEqual([name, code, maybeSent]);
+    expect(e.cause).toMatchObject(error);
+    expect(phone.ids.length).toBe(n + 1);
+  }
+});
+
 it('a storage that is full does not lose an answer', async () => {
   const { storage } = memory();
   const { wallet } = await paired({}, 600, storage);
@@ -410,18 +451,18 @@ describe.each([['localStorage', false], ['a storage that answers later', true]])
     await expect(A.getPublicKey({ identityKey: true })).resolves.toBeTruthy();
   });
 
-  it('one took its number before the other sent, and is connected again before it is ready: a new number', async () => {
-    const { phone, A, B, watch, numbers } = await tabs();
+  it('one took its number, and a tab it cannot hear sends meanwhile: a new number', async () => {
+    const { m, A, watch, numbers, stored } = await tabs();
     await spend(A);
-    slowEncrypt(1_400, 0);
-    const slow = spend(A);
-    await wait(10);
-    await spend(B);
-    await wait(1_150); // A's socket was closed for B's; it is back by now
+    slowEncrypt(100, 0);
     watch();
+    const slow = spend(A);
+    await wait(30);
+    const [key, raw] = [...m.entries()][0];
+    m.set(key, JSON.stringify({ ...JSON.parse(raw), sent: 50 }));
     await expect(slow).resolves.toBeTruthy();
-    expect(numbers).toHaveLength(1);
-    expect(phone.requests).toHaveLength(3);
+    expect(numbers).toEqual([51]);
+    expect(stored().sent).toBe(51);
   });
 
   it('one is still encrypting when the other sends: it takes a new number', async () => {

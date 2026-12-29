@@ -137,7 +137,34 @@ const r = await pay(wallet, { to: identityKeyHex, sats: 100 });            // BR
 await buyToken(wallet, { token: '$BOASE', amount: 100, quote: (q) => fetch('/api/quote', { method: 'POST', body: JSON.stringify(q) }).then((x) => x.json()) });
 ```
 
-Each call makes one `createAction`, and nothing is ever retried. Failures throw a `PaymentError` with a `code` (`BAD_REQUEST`, `RESOLVE_FAILED`, `RATE_FAILED`, `WALLET_REJECTED`, `WALLET_ERROR`, `NOT_SUPPORTED`, `INSUFFICIENT_FUNDS`). A wallet with no coins for the fee (0.7.0: the SDK's `WERR_INSUFFICIENT_FUNDS`, also over Metanet Desktop's JSON API, or a wallet's own "insufficient funds") gives `INSUFFICIENT_FUNDS` with `maybeSent: false` and one plain line you can show as is: "Your wallet doesn't have enough to cover this payment and its small network fee. Add a little and try again." (`NO_COINS_TEXT`; `isInsufficientFunds(e)` for your own calls). When `maybeSent` is true, the wallet may already have broadcast the payment, so check before you ask the user again. That includes a call that timed out in the bWalletX frame (`XDM_RESPONSE_TIMEOUT_MS`, 10 minutes, 0.8.0): the sheet may still be open and the wallet can still send it, so reconcile on your server (`verifyPayment`, or your own payment record) before offering a retry, and deliver only after server-side verification. Browsers often can't resolve paymails themselves because of CORS, so pass `resolvePaymail` to do it on your server.
+Each call makes one `createAction`, and nothing is ever retried. Failures throw a `PaymentError` with a `code` (`BAD_REQUEST`, `RESOLVE_FAILED`, `RATE_FAILED`, `WALLET_REJECTED`, `WALLET_ERROR`, `NOT_SUPPORTED`, `INSUFFICIENT_FUNDS`, `ANOTHER_WALLET`). A wallet with no coins for the fee (0.7.0: the SDK's `WERR_INSUFFICIENT_FUNDS`, also over Metanet Desktop's JSON API, or a wallet's own "insufficient funds") gives `INSUFFICIENT_FUNDS` with `maybeSent: false` and one plain line you can show as is: "Your wallet doesn't have enough to cover this payment and its small network fee. Add a little and try again." (`NO_COINS_TEXT`; `isInsufficientFunds(e)` for your own calls). When `maybeSent` is true, the wallet may already have broadcast the payment, so check before you ask the user again. `WALLET_REJECTED` means that the person said no: it comes from the wallet's code (`ERR_PERMISSION_DENIED` or `4001`), and from its words only when it sends no code and they are exactly a sentence bWalletX refuses with. A wallet that was locked, blocks the site, or stopped before it signed anything for another reason, gives its own message with `maybeSent: false`. A wallet that can't tell whether an approved payment went out (`class: 'uncertain-delivery'`, `ERR_UNCERTAIN_DELIVERY`, `ERR_SEND_QUEUED`, `ERR_REPEAT_PAYMENT`, `WERR_STORAGE_MAYBE_SENT`, `ERR_WALLET_UNREACHABLE`, `ERR_WALLET_UNAVAILABLE`) always gives `maybeSent: true`; on a paired wallet the error of your own `createAction` carries it too. That includes a call that timed out in the bWalletX frame (`XDM_RESPONSE_TIMEOUT_MS`, 10 minutes, 0.8.0): the sheet may still be open and the wallet can still send it, so reconcile on your server (`verifyPayment`, or your own payment record) before offering a retry, and deliver only after server-side verification. Browsers often can't resolve paymails themselves because of CORS, so pass `resolvePaymail` to do it on your server.
+
+**Only the connected account pays.** A person can change account in the wallet at any time. So right before each payment the
+wallet is asked for its identity key, and that is compared with the account the page is connected as. Another account, no
+answer within 2 minutes, or a failed answer: the payment stops, with `maybeSent: false`. For another account the code is
+`ANOTHER_WALLET`: ask the person to change back in the wallet, or to connect again. `pay`, `tip`, `buyToken`, a paired
+wallet and the wallet `BwalletXProvider` gives you do this, also for your own `createAction` and `signAction` on those two.
+
+- On any other wallet object, call `await confirmAccount(wallet)` right before your own `createAction`.
+- Signing in and connecting say which account it is. If you show an account from somewhere else, such as your own session,
+  say so with `connectedAs(wallet, identityKey)`. Without a known account there is nothing to compare.
+- Asking the wallet for its key yourself doesn't change which account pays, once one is known. Signing in, connecting again
+  (an option's `connect()`, or `connectBwalletX` when you ask for the key right after it) and `connectedAs` do.
+- After Disconnect that wallet doesn't pay for the page until somebody connects with it again. For your own Disconnect call
+  `connectedAs(wallet, null)`. Other wallets on the page aren't affected.
+- An answer counts for 10 seconds from when the question was sent, or 2 minutes when a paired wallet is used on a phone or
+  tablet. A slower one is asked for again, 3 times in all.
+- A HandCash payer has no identity key to ask for, so this doesn't apply to it.
+- **A paired wallet can check the account itself.** One that says so gets the account with the payment, and refuses with
+  `ANOTHER_WALLET` when another one is open. An older wallet refuses that kind of payment as a whole, and is then asked first.
+  Its answer is listened for about a minute longer than other calls, because the clocks may differ. Nothing is asked first, so on a phone it is one trip to the wallet. The pairing
+  stays good: the person changes back and pays.
+- **With a wallet that doesn't say so, a payment on one phone can take two trips.** Only the site or the wallet is in front.
+  The person taps "Open bWalletX" and the wallet says which account is open: there is nothing to approve yet. They go back
+  to the site, the payment goes out, and they open the wallet again to approve it. They have 2 minutes for the first trip.
+  After that the payment stops and nothing was sent.
+- **No answer can mean that another account is open.** A pairing belongs to the account that made it, so a paired wallet may
+  stay silent until the person changes back. Suggest that they look at which account is open in bWalletX.
 
 **Verify payments on your server.** A txid or BEEF that comes back to the page is only what the page was told: a
 browser extension, a modified page or (before 0.5.2) a parent frame posing as the wallet can return a fake one.
@@ -295,7 +322,50 @@ SVG files, and an HTML/CSS version with no JavaScript, are in `assets/`. All var
 
 On a phone, "Sign in with bWalletX" opens the bWalletX app, which signs in on its Connect card and sends the user back
 to your site. Needs bWalletX 5.2.61+. The provider and `<bwalletx-signin>` do all of it with no extra setup: no keys,
-no new routes. `pairBwalletX` and `resumeReturnedPairing` are the parts.
+no new routes.
+
+### Your own button: one call for the way back
+
+The wallet sends the person back to the **root** of your site, usually in a **new tab**. Call this on every page load, on
+every page that may be the root:
+
+```ts
+import { resumeConnect } from '@bwalletx/connect';
+
+const back = await resumeConnect({ verify: (signIn) => post('/auth/bwalletx/verify', signIn) });
+if (back) show(back.identityKey, back.wallet); // connected
+```
+
+It takes the return off the address, finishes the pairing the first tab started, posts the sign-in to your verify route and
+then goes to the page they started on (`goBack: false` to stay). With nothing to finish it resolves `null` at once and
+doesn't touch the network. It runs once for each page load however often it is called, and every call gets the same answer.
+It rejects with code `RETURN_UNFINISHED` when the wallet couldn't be reached: ask the person to connect again.
+
+The first tab's own `connect` then ends with code `RETURNED_IN_ANOTHER_TAB`, which isn't an error to show. Drop the wallet
+and the account you had there, and read your session again. For a moment it can still say who was there before: read it a few
+times until it changes, and show signed out if it doesn't. The provider and `<bwalletx-signin>` do this.
+
+### "Open bWalletX" while a request waits
+
+An app in the background can't show its approval, and only a tap can bring it to the front. So while a request waits for a
+wallet on the same phone, a small bar offers "Open bWalletX", and goes away with the answer.
+
+```ts
+import { configureConnect } from '@bwalletx/connect';
+
+configureConnect({ openPrompt: false });               // never
+configureConnect({ openPrompt: ({ href, label }) => {  // your own
+  const bar = showBar(href, label);
+  return () => bar.remove();                           // called when it is over
+} });
+```
+
+### Inside a frame
+
+A phone opens the app only from a link in the page itself. Connecting in a frame on a phone or tablet therefore stops
+before anything is shown, with code `TOP_PAGE_NEEDED`. Run connect in the top page and pass the result to the frame.
+Computers, and a QR code for another device (`pairingModal({ mode: 'qr' })`), work in a frame as before. `chooseWallet`
+offers only that QR code there, with a line that says how to use the wallet on the same phone.
 
 **Load connect before any third-party script** (analytics, session replay, history sync). The wallet's return lands as
 `#bwx=ok&…`; connect removes it from the address bar the moment its module loads, and on every `hashchange`, so a
@@ -431,15 +501,37 @@ It returns `{ identityKey, signature, nonce, method, wallet }`. Post the first t
 | `discoverBwalletX(ms?)` | The same, plus `method` and `rdns`. |
 | `pairBwalletX({ onLink, onCode, storage?, signal?, socket?, origin?, relay? })` | Pair over the relay. Resolves with a wallet when the user taps Connect. |
 | `restorePairing({ storage? })` | The wallet from a stored pairing, or `null`. It connects on the first call. |
-| `clearPairing()` | Delete the stored pairing without telling the wallet. |
+| `resumeConnect({ verify?, goBack? })` | Finish connecting when the person comes back from the wallet on the same phone. See above. |
+| `clearPairing()` | Delete the stored pairing, whichever it is, and end a return that is still being finished. The wallet isn't told: `wallet.forget()` does that. The provider's `disconnect()` and `<bwalletx-signin>` do both. |
 | `wallet.close()` / `wallet.forget()` | On a paired wallet: close the socket, or unpair and delete it. |
 | `connectBwalletX(opts)` | The wallet-finding half of `signInWithBwalletX`. |
+| `connectedAs(wallet, identityKey)` / `confirmAccount(wallet)` | Say which account the page shows; check that it is the one open in the wallet. See Payments. |
 | `renderButton(el, { onClick?, subtitle? })` | Draws the gold button into `el`. |
 | `inOrder(handler)` | Wraps an async WebSocket handler so frames run one at a time, in order. |
 
 ### Pairing storage
 
 The pairing is saved under `bwalletx.connect.pairing.v1` in `localStorage` by default. It holds a random pairing key (not a wallet key), the wallet's pairing public key, the channel, and the message counters. To store it elsewhere, pass `storage` (anything with `getItem`, `setItem` and `removeItem`, sync or async). Pass `storage: null` to keep it in memory only.
+
+### Several tabs
+
+Tabs with the same pairing share one connection. The tab that has it sends for the others and passes their answers back, so
+use the wallet from any tab, at the same time. A call that was sent and never answered fails with code `NO_ANSWER_MAYBE_SENT`: it may have
+happened: check before you ask for a payment again. It is never sent twice for you.
+
+When a paired wallet's `createAction` or `signAction` fails without an answer from the wallet, the error carries `maybeSent`:
+`false` when it never left this page, `true` with `NO_ANSWER_MAYBE_SENT`. An error the wallet itself answered with has no such field.
+
+When another wallet is connected in another tab, this tab doesn't change to it: its calls fail with code `ANOTHER_WALLET`,
+and the provider and `<bwalletx-signin>` go to signed out here. The site's session belongs to the newer sign-in by then. If
+you draw your own button, treat that code as disconnected when it comes from anything but a payment, or stays after the
+person changed back to their account in the wallet (see Payments): drop the wallet object, show signed out, and ask the person to
+connect again. A tab goes on working only when the newer pairing is known at once to be with the same wallet, as it is when
+the wallet signs in as part of Connect on the same phone. The same wallet paired again with a QR code signs the older tab
+out, because whose wallet it is isn't known at that moment.
+
+One limit: an answer that reaches a tab the phone has put to sleep, and then closes before it wakes, is lost. A payment
+approved in that moment is reported as `NO_ANSWER_MAYBE_SENT`, never as failed.
 
 ### Frame order
 

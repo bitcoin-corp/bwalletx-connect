@@ -1,5 +1,82 @@
 # Changelog
 
+## Unreleased
+
+- **Tabs of a site share one connection to the wallet.** One tab holds it and the others send through it, so an approval
+  reaches the tab that asked wherever it arrives. Reconnects back off from 1 to 30 seconds, and a tab keeps within the
+  relay's message limit.
+- **`resumeConnect({ verify })` finishes connecting when the person comes back from the wallet**, usually in a new tab at
+  the site's root. One call, safe on every page load, that does nothing when there is nothing to finish. The provider and
+  `<bwalletx-signin>` use it by themselves. `resumeReturnedPairing` works as before.
+- **On a phone, the sign-in is always part of the Connect approval**, so nothing is asked of a wallet that is already in
+  the background. A plain connect brings the identity key the same way.
+- **"Open bWalletX" is shown while a request waits for a wallet on the same phone**, and goes away with the answer. Turn it
+  off or draw your own with `openPrompt`.
+- **The link and QR are shown once the channel is open**, so a wallet that is quick to follow them can always join.
+  On a bad network `onLink` can come up to about 30 seconds after you start. `onStart` is called at once: use it to show
+  something meanwhile (`pairingModal` does).
+- Connecting inside a frame on a phone stops at once with `TOP_PAGE_NEEDED`, because phones open the app only from the
+  page itself. `chooseWallet` offers the QR code for another device there.
+- **A tab never changes to another wallet by itself.** When a wallet is connected in another tab, a tab that was connected
+  before goes on only if it is known to be the same wallet: then it uses the newer pairing, and Disconnect there ends it.
+  Otherwise its calls fail with code `ANOTHER_WALLET`, the provider and `<bwalletx-signin>` go to signed out in that tab,
+  and its Disconnect ends only its own pairing.
+- Disconnect ends the pairing of the page it is done on, also one that is still being finished. `<bwalletx-button>` now does
+  this too, and tells the wallet.
+- Disconnect wins over a Connect that is still going in the provider: that one signs nobody in, and a session it made is ended.
+- When a sign-in is finished in another tab, the first tab drops the account and the wallet it had. It reads the session until
+  that shows the new sign-in, and shows signed out if it never does.
+- The provider keeps the account it shows and the wallet that pays together: a wallet stays connected only for the account it
+  is connected as. On a later visit a remembered wallet is picked up without a tap only when that account signed in with it.
+  Somebody who signed in before this version taps once more.
+- A verify route that answers `{ ok: false }` has said no: the sign-in fails, as with a 401.
+- A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
+- **Only the connected account pays.** Right before each payment the wallet is asked for its identity key, and the payment
+  stops with code `ANOTHER_WALLET` when that isn't the account the page is connected as. It also stops when the wallet
+  doesn't answer that question. This covers `pay`, `tip`, `buyToken`, and `createAction` and `signAction` on a paired wallet
+  and on the provider's wallet. For a wallet object of your own there are `confirmAccount(wallet)` and
+  `connectedAs(wallet, identityKey)`. Once an account is known, only signing in or connecting again changes it. After
+  Disconnect that wallet doesn't pay until somebody connects with it again. An answer counts for 10 seconds from when the
+  question was sent, or 2 minutes when a paired wallet is used on a phone or tablet. A paired wallet that says it checks the account
+  itself gets the account with the payment and isn't asked first, so on one phone that is one trip to the wallet. An
+  older wallet refuses that kind of payment as a whole, and is then asked first. With any
+  other wallet it can take two: one to say which account is open, and one to approve.
+- **`maybeSent` is true only when a payment may have left.** One that stopped before it was sent says `maybeSent: false`, and
+  so does a paired wallet's own `createAction` or `signAction` that ended without an answer. The provider's wallet says it
+  when the wallet's code does.
+
+**When you upgrade a site that draws its own button**
+
+- Code `ANOTHER_WALLET` from a payment: ask the person to change back to their account in the wallet and try again. The
+  pairing is still good, so keep it. From any other call, or when it stays, drop the wallet object and show signed out.
+- If you call `createAction` yourself on a wallet that isn't paired, call `confirmAccount(wallet)` right before it.
+- If you show whichever account the wallet names, without signing in or connecting, tell connect with
+  `connectedAs(wallet, identityKey)`. On your own Disconnect call `connectedAs(wallet, null)`.
+- On Disconnect call `wallet.forget()` alone, not `clearPairing()` as well: `forget()` removes only this tab's own pairing.
+- Set `configureConnect({ openPrompt: false })` if you draw your own "Open bWalletX" bar.
+
+## 0.9.10
+
+- **A payment whose sending is unclear is no longer reported as declined.** `pay`, `tip` and `buyToken` read
+  the wallet's code before its words:
+  - An error with `class: 'uncertain-delivery'` always gives `maybeSent: true`, whatever its code. No other class decides
+    anything.
+  - `ERR_UNCERTAIN_DELIVERY`, `ERR_SEND_QUEUED`, `ERR_REPEAT_PAYMENT`, `WERR_STORAGE_MAYBE_SENT` and
+    `ERR_WALLET_UNREACHABLE` always give `maybeSent: true`. So does `ERR_WALLET_UNAVAILABLE`, except with the exact
+    sentence for a closed unlock window, which is a No.
+  - `WALLET_REJECTED` comes from `ERR_PERMISSION_DENIED` or `4001`. The words count only when the wallet sends no code, and
+    only when they are exactly a sentence bWalletX refuses with.
+  - `ERR_WALLET_LOCKED`, `ERR_LEFT_UNTICKED`, `ERR_SITE_BLOCKED`, `ERR_SPEND_NOT_COVERED`, `ERR_PROMPT_EXPIRED`,
+    `WERR_LOCAL_STORE_NEEDED`, `WERR_NOT_ACTIVE` and `WERR_SPENT_ELSEWHERE` stop before anything is signed:
+    `WALLET_ERROR` with the wallet's own message and `maybeSent: false`.
+  - Anything else gives `maybeSent: true`.
+  - "Not enough funds" is read in the same order.
+- A paired wallet's own `createAction` and `signAction` carry `maybeSent` when the wallet's code says it.
+- **In the bWalletX app's own frame, errors keep the wallet's code and words.** They arrived as "Wallet operation failed"
+  with code 1, so a No looked like a payment that may have been sent.
+- A paired wallet's errors carry the wallet's `class`.
+- `isUserRejection`, `signInErrorText` and `requestAccess` read a refusal in the same way.
+
 ## 0.9.9 (29 Dec 2026)
 
 - **A newer hosted copy works with the npm builds already on sites.** When an npm build (0.9.6 to 0.9.8) handed its
