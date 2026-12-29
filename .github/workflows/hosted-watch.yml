@@ -1,5 +1,6 @@
 # Does connect.bwalletx.com serve exactly what was released (docs/HOSTED.md, "The watcher")? It reads public files only, and holds nothing that can deploy.
-# Off until the repo variable HOSTED_WATCH is "on". An alarm fails the run, opens an issue, and sends a message if the secret HOSTED_ALERT_URL is set.
+# Off until the repo variable HOSTED_WATCH is "on". An alarm fails the run, opens an issue, and sends a message if the secret HOSTED_ALERT_URL is set
+# (HOSTED_ALERT_TOKEN too, if the topic needs one). Both belong in the environment "hosted-watch", limited to the main branch, so no other branch can read them.
 # Not being able to check opens a quieter issue, and becomes the same as an alarm after an hour.
 name: Watch the hosted script
 
@@ -19,6 +20,7 @@ jobs:
   watch:
     if: vars.HOSTED_WATCH == 'on' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    environment: hosted-watch
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -47,17 +49,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           ALERT_URL: ${{ secrets.HOSTED_ALERT_URL }}
+          ALERT_TOKEN: ${{ secrets.HOSTED_ALERT_TOKEN }}
         run: |
           [ "$OUTCOME" != skipped ] || CODE=2 # GitHub never got as far as asking the host
           report="$RUNNER_TEMP/report.txt"; [ -s "$report" ] || echo 'The check said nothing.' > "$report"
-          # Words from the host are in it: no commands for this log (they start a line with two colons), and nothing that leaves the code block below
-          tr -d '`' < "$report" | sed 's/::/:./g' | head -c 20000 > "$report.safe"; cat "$report.safe"
+          # Words from the host are in it: no commands for this log (`::name::`, or the older `##[name]`), and nothing that leaves the code block below
+          tr -d '`' < "$report" | sed 's/::/:./g; s/##/#./g' | head -c 20000 > "$report.safe"; cat "$report.safe"
           A='ALARM: connect.bwalletx.com serves something that was not released'
           W='WARNING: connect.bwalletx.com could not be checked'
           # Only issues this workflow opened: anybody can open one with the same title
           mine() { gh issue list --app github-actions --state open --limit 100 --json number,title,createdAt --jq "[.[] | select(.title == \"$1\")][0] | select(. != null) | \"\(.number) \(.createdAt | fromdate)\""; }
           tell() { # priority, title
-            [ -z "$ALERT_URL" ] || head -c 3500 "$report.safe" | curl -fsS -m 15 --retry 3 -H "Title: $2" -H "Priority: $1" --data-binary @- "$ALERT_URL" > /dev/null || echo '::warning::the message could not be sent'
+            [ -z "$ALERT_URL" ] || head -c 3500 "$report.safe" | curl -fsS -m 15 --retry 3 ${ALERT_TOKEN:+-H "Authorization: Bearer $ALERT_TOKEN"} -H "Title: $2" -H "Priority: $1" --data-binary @- "$ALERT_URL" > /dev/null || echo '::warning::the message could not be sent'
           }
           issue() { { echo 'What to do: docs/HOSTED.md, "If the alarm goes off".'; echo; echo '```'; cat "$report.safe"; echo; echo '```'; } | gh issue create --title "$1" --body-file -; }
           case "$CODE" in
@@ -65,6 +68,8 @@ jobs:
               was="$(mine "$W")"; [ -z "$was" ] || gh issue close "${was%% *}" --comment 'It could be checked again, and everything is as released.' ;;
             2|3)
               echo '::warning::connect.bwalletx.com could not be checked'
+              # An alarm nobody has closed goes on: the host may be keeping the check out since
+              if [ -n "$(mine "$A")" ]; then tell urgent "$A, and now it could not be checked"; exit 1; fi
               was="$(mine "$W")"
               if [ -z "$was" ]; then issue "$W"
               elif [ $(($(date +%s) - ${was#* })) -ge 3000 ]; then tell high "$W for an hour. Somebody may be keeping the check out"; exit 1; fi ;;

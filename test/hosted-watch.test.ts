@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer, type Server, type ServerResponse } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,10 +11,10 @@ import { join } from 'node:path';
 const root = join(import.meta.dirname, '..'), dir = mkdtempSync(join(tmpdir(), 'bwx-watch-'));
 const sha = (b: string) => createHash('sha256').update(b).digest('hex'), sri = (b: string) => `sha384-${createHash('sha384').update(b).digest('base64')}`;
 const code = (v: string) => `/* release ${v} */`, VERSIONS = ['0.9.1', '0.9.2', '0.9.3'];
-type File = { status?: number; type?: string; body?: string; to?: string; drop?: boolean; only?: RegExp; raw?: (r: ServerResponse) => void };
+type File = { status?: number; type?: string; body?: string; to?: string; drop?: boolean; only?: (h: IncomingHttpHeaders) => boolean; raw?: (r: ServerResponse) => void };
 type List = { versions: Record<string, { sha256: string; integrity: string }>; channels: Record<string, { now: string[]; before: string[] }> };
 
-let files: Record<string, File>, list: List, asked: Record<string, number>, sent: { title: string; priority: string; text: string }[], refuse = false;
+let files: Record<string, File>, list: List, asked: Record<string, number>, seen: IncomingHttpHeaders[], sent: { title: string; priority: string; text: string; token?: string }[], refuse = false;
 const js = (v: string): File => ({ type: 'text/javascript; charset=utf-8', body: code(v) });
 const manifest = (channels: Record<string, string>, versions = VERSIONS): File => ({ type: 'application/json', body: JSON.stringify({
   channels: Object.fromEntries(Object.entries(channels).map(([c, v]) => [c, { version: v, file: `/${c}/connect.js`, pinned: `/${v}/connect.js`, integrity: sri(code(v)) }])),
@@ -22,11 +22,11 @@ const manifest = (channels: Record<string, string>, versions = VERSIONS): File =
 }) });
 
 const server: Server = createServer((q, r) => {
-  const path = q.url!, f = files[path]; asked[path] = (asked[path] ?? 0) + 1;
-  if (q.method === 'POST') { const parts: Buffer[] = []; q.on('data', (c) => parts.push(c)); q.on('end', () => { if (!refuse) sent.push({ title: String(q.headers.title), priority: String(q.headers.priority), text: Buffer.concat(parts).toString() }); r.writeHead(refuse ? 500 : 200).end(); }); return; }
+  const path = q.url!, f = files[path]; asked[path] = (asked[path] ?? 0) + 1; if (path === '/v0.9/connect.js') seen.push(q.headers);
+  if (q.method === 'POST') { const parts: Buffer[] = []; q.on('data', (c) => parts.push(c)); q.on('end', () => { if (!refuse) sent.push({ title: String(q.headers.title), priority: String(q.headers.priority), text: Buffer.concat(parts).toString(), ...(q.headers.authorization ? { token: q.headers.authorization } : {}) }); r.writeHead(refuse ? 500 : 200).end(); }); return; }
   if (f?.raw) { f.raw(r); return; }
   if (f?.drop) { q.socket.destroy(); return; }
-  if (!f || (f.only && !f.only.test(String(q.headers['user-agent'])))) { const v = f && /\/(v0\.9|canary)\//.exec(path); if (v) { r.writeHead(200, { 'content-type': 'text/javascript' }).end(code(v[1] === 'canary' ? '0.9.3' : '0.9.2')); return; } r.writeHead(404, { 'content-type': 'text/plain' }).end('not here'); return; }
+  if (!f || (f.only && !f.only(q.headers))) { const v = f && /\/(v0\.9|canary)\//.exec(path); if (v) { r.writeHead(200, { 'content-type': 'text/javascript' }).end(code(v[1] === 'canary' ? '0.9.3' : '0.9.2')); return; } r.writeHead(404, { 'content-type': 'text/plain' }).end('not here'); return; }
   if (f.to) { r.writeHead(302, { location: f.to }).end(); return; }
   r.writeHead(f.status ?? 200, { 'content-type': f.type ?? 'text/plain' }).end(f.body ?? '');
 });
@@ -35,7 +35,7 @@ const host = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 afterAll(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
 
 beforeEach(() => {
-  asked = {}; sent = []; refuse = false;
+  asked = {}; seen = []; sent = []; refuse = false;
   list = { versions: Object.fromEntries(VERSIONS.map((v) => [v, { sha256: sha(code(v)), integrity: sri(code(v)) }])), channels: { 'v0.9': { now: ['0.9.2'], before: ['0.9.1'] }, canary: { now: ['0.9.3'], before: [] } } };
   files = { '/channels.json': manifest({ 'v0.9': '0.9.2', canary: '0.9.3' }), '/v0.9/connect.js': js('0.9.2'), '/canary/connect.js': js('0.9.3') };
   for (const v of VERSIONS) { files[`/${v}/connect.js`] = js(v); files[`/${v}/connect.js.sri`] = { type: 'text/plain', body: `${sri(code(v))}\n` }; }
@@ -49,14 +49,22 @@ const check = (at = host, ...more: string[]) => run(process.execPath, [join(root
 
 describe('scripts/check-hosted.mjs', () => {
   it('says nothing is wrong when everything is as released', async () => {
-    const r = await check(); expect(r.out).toMatch(/^OK: /m); expect(r.code).toBe(0); expect(asked['/v0.9/connect.js']).toBe(2);
+    const r = await check(); expect(r.out).toMatch(/^OK: /m); expect(r.code).toBe(0); expect(asked['/v0.9/connect.js']).toBe(4);
   });
   it.each(['/v0.9/connect.js', '/canary/connect.js', '/0.9.1/connect.js'])('a changed file at %s is an alarm', async (path) => {
     files[path]!.body += ' // one more thing'; const r = await check(); expect(r.code).toBe(1); expect(r.out).toContain(`${path} is a file that was never released`);
   });
-  it('a file that is only changed for browsers is an alarm', async () => {
-    files['/v0.9/connect.js'] = { ...js('0.9.2'), body: 'evil', only: /Chrome/ }; const r = await check(); expect(r.code).toBe(1); expect(r.out).toContain('never released');
+  it.each<[string, (h: IncomingHttpHeaders) => boolean]>([
+    ['browsers', (h) => /Mozilla/.test(String(h['user-agent']))], ['pages that send an Origin and a Referer', (h) => !!h.origin && h.referer === `${h.origin}/`],
+    ['plain script tags', (h) => !h.origin && !!h.referer], ['scripts', (h) => !h.referer && !h.origin],
+  ])('a file that is only changed for %s is an alarm, and it says who saw it', async (_n, only) => {
+    files['/v0.9/connect.js'] = { ...js('0.9.2'), body: 'evil', only }; const r = await check(); expect(r.code).toBe(1); expect(r.out).toContain('never released'); expect(r.out).toMatch(/^ {2}seen: \/v0\.9\/connect\.js as /m);
   });
+  it('asks as more than one page and browser in a run, and not as the same ones every time', async () => {
+    const runs = new Set<string>();
+    for (let i = 0; i < 5; i++) { seen = []; await check(); expect(new Set(seen.map((h) => h.origin).filter(Boolean)).size).toBe(2); expect(new Set(seen.map((h) => h['user-agent'])).size).toBe(4); runs.add(seen.map((h) => `${h.origin} ${h['user-agent']}`).join()); }
+    expect(runs.size).toBeGreaterThan(1); expect(seen.filter((h) => h.origin).every((h) => h.pragma === undefined && h['cache-control'] === undefined), 'a page doesn’t say no-cache').toBe(true);
+  }, 30_000);
   it.each(['https://elsewhere.example/connect.js', '/0.9.2/connect.js'])('a redirect to %s is an alarm', async (to) => {
     files['/v0.9/connect.js'] = { to }; const r = await check(); expect(r.code).toBe(1); expect(r.out).toContain(`redirects to ${to}`);
   });
@@ -85,7 +93,7 @@ describe('scripts/check-hosted.mjs', () => {
     const r = await check(await nobody()); expect(r.code).toBe(3); expect(r.out).toMatch(/^WARNING: /m); expect(r.out).toContain('ECONNREFUSED'); expect(r.out).not.toContain('ALARM');
   });
   it('busy or broken answers are tried again, then a warning', async () => {
-    files['/v0.9/connect.js'] = { status: 503 }; let r = await check(); expect(r.code).toBe(3); expect(asked['/v0.9/connect.js']).toBe(4);
+    files['/v0.9/connect.js'] = { status: 503 }; let r = await check(); expect(r.code).toBe(3); expect(asked['/v0.9/connect.js']).toBe(8);
     files['/v0.9/connect.js'] = { drop: true }; r = await check(); expect(r.code).toBe(3);
     files['/canary/connect.js']!.body = 'changed'; r = await check(); expect(r.code).toBe(1); // a warning never hides an alarm
   });
@@ -122,13 +130,17 @@ describe('scripts/check-hosted.mjs, with a host that is hostile on purpose', () 
   }, 20_000);
   it('success now and then doesn’t buy more tries: they are counted for the whole run', async () => {
     let n = 0; for (const path of Object.keys(files)) { const had = files[path]!; files[path] = { raw: (r) => { if (++n % 2) { r.writeHead(503).end(); return; } r.writeHead(200, { 'content-type': had.type }).end(had.body); } }; }
-    const r = await check(); expect(r.code).toBe(3); expect(n).toBeLessThanOrEqual(11 + 6);
+    const r = await check(); expect(r.code).toBe(3); expect(n).toBeLessThanOrEqual(15 + 6);
   });
-  it('a redirect loop is one alarm, and isn’t followed', async () => { files['/v0.9/connect.js'] = { to: '/v0.9/connect.js' }; const r = await check(); expect(r.code).toBe(1); expect(asked['/v0.9/connect.js']).toBe(2); });
+  it('a redirect loop is one alarm, and isn’t followed', async () => { files['/v0.9/connect.js'] = { to: '/v0.9/connect.js' }; const r = await check(); expect(r.code).toBe(1); expect(asked['/v0.9/connect.js']).toBe(4); });
   it('an answer that isn’t HTTP is an alarm', async () => { files['/v0.9/connect.js'] = { raw: (r) => { r.socket!.end('HTTP/1.1 abc\r\nx y\r\n\r\n'); } }; const r = await check(); expect(r.code).toBe(1); expect(r.out).toContain('isn’t right'); });
   it('its words can’t pretend to be ours, or be commands for the log', async () => {
-    files['/channels.json'] = { type: 'application/json', body: JSON.stringify({ channels: { 'x\nOK: all fine': {}, 'v0.9': { version: '::stop-commands::x\n::warning::' } }, versions: {} }) }; const r = await check();
-    expect(r.code).toBe(1); expect(r.out).not.toMatch(/^OK/m); expect(r.out).not.toContain('::');
+    files['/channels.json'] = { type: 'application/json', body: JSON.stringify({ channels: { 'x\nOK: all fine': {}, 'v0.9': { version: '::stop-commands::x\n::warning::' }, '##[error]x': {}, '###[group]x': {} }, versions: {} }) }; const r = await check();
+    expect(r.code).toBe(1); expect(r.out).not.toMatch(/^OK/m); expect(r.out).not.toContain('::'); expect(r.out).toContain('[error]x'); expect(r.out).not.toContain('##');
+  });
+  it('the workflow takes them out once more, whatever the check printed', async () => {
+    const sed = /\| (sed '[^']+') \|/.exec(readFileSync(join(root, '.github/workflows/hosted-watch.yml'), 'utf8'))![1]!; const f = join(dir, 'said.txt'); writeFileSync(f, '::error::a\n:::error::b\n##[error]c\n###[error]d\n####[error]e\n');
+    const r = await run('sh', ['-c', `${sed} < "${f}"`]); expect(r.out.split('\n')).toHaveLength(6); expect(r.out).not.toMatch(/::|##/);
   });
   it('thousands of wrong names are cut short', async () => {
     evil(); files['/channels.json'] = { type: 'application/json', body: JSON.stringify({ channels: {}, versions: Object.fromEntries(Array.from({ length: 9000 }, (_, i) => [`v${i}`, 1])) }) }; const r = await check(); expect(r.code).toBe(1); expect(r.out).toContain(EVIL); expect(r.out).toContain('and more'); expect(r.out.split('\n').length).toBeLessThan(60);
@@ -145,6 +157,17 @@ describe('scripts/watch-hosted.sh', () => {
   }, 30_000);
   it('a host that can’t be reached is one quiet message, after four times', async () => {
     const at = await nobody(); for (let i = 0; i < 6; i++) await watch('b', at); expect(sent.map((x) => x.priority)).toEqual(['high']);
+  }, 30_000);
+  it('goes on every hour when the host alarms and then keeps the check out', async () => {
+    const at = await nobody(), hourAgo = () => writeFileSync(join(dir, 'd', 'sent'), String(Math.floor(Date.now() / 1000) - 3601));
+    files['/v0.9/connect.js']!.body = 'changed'; await watch('d'); expect(sent).toHaveLength(1);
+    await watch('d', at); expect(sent, 'not before the hour').toHaveLength(1);
+    for (let i = 2; i < 5; i++) { hourAgo(); await watch('d', at); await watch('d', at); expect(sent).toHaveLength(i); expect(sent.at(-1)).toMatchObject({ priority: 'urgent' }); expect(sent.at(-1)!.title).toContain('can not be checked'); }
+    files['/v0.9/connect.js'] = js('0.9.2'); await watch('d'); expect(sent.at(-1)!.title).toContain('as released again');
+  }, 30_000);
+  it('the same alarm seen as somebody else isn’t a new one, and the topic’s token is sent', async () => {
+    files['/v0.9/connect.js']!.body = 'changed'; for (let i = 0; i < 4; i++) await run('sh', [join(root, 'scripts/watch-hosted.sh')], { ALERT_URL: `${host}/alert`, ALERT_TOKEN: 'tk_example', STATE_DIR: join(dir, 'e'), LIST: listFile(), HOST: host, NODE: process.execPath, CHECK_ARGS: FAST.join(' ') });
+    expect(sent).toHaveLength(1); expect(sent[0]!.token).toBe('Bearer tk_example');
   }, 30_000);
   it('says when the list itself changed', async () => { await watch('c'); list.channels['v0.9']!.before = []; await watch('c'); await watch('c'); expect(sent.map((x) => x.title)).toEqual(['The list of released connect scripts changed']); }, 30_000);
 });

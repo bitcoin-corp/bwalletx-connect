@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -102,5 +102,17 @@ describe('scripts/build-hosted.mjs --keep-live fails closed', async () => {
     const r = await run(404, '', out);
     expect(r.code).toBe(0);
     expect(JSON.parse(readFileSync(join(out, 'channels.json'), 'utf8')).channels[channel].version).toBe(version);
+  });
+});
+
+// Every deploy takes the earlier releases from npm. Here npm is a script that has two releases and two pre-releases.
+describe('scripts/build-hosted.mjs --archive', () => {
+  it('leaves a pre-release on npm out, so it can’t stop the next deploy', () => {
+    const bin = join(dir, 'bin'), pkg = join(dir, 'package/dist'), out = join(dir, 'archive'), input = join(dir, 'archive.global.js'); mkdirSync(bin); mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, 'bwalletx-connect.global.js'), '/* old */\n'); writeFileSync(join(pkg, 'bwalletx-connect.global.js.map'), '{}');
+    writeFileSync(join(bin, 'npm'), `#!/bin/sh\ncase "$1" in\n view) echo '["0.9.5","0.9.6","0.9.7-beta.1","99.0.0-rc.1"]' ;;\n pack) tar -czf "$4/p.tgz" -C '${dir}' package && echo p.tgz ;;\nesac\n`); chmodSync(join(bin, 'npm'), 0o755);
+    writeFileSync(input, `/*! @bwalletx/connect ${version} | MIT */\n`);
+    execFileSync(process.execPath, [join(root, 'scripts/build-hosted.mjs'), '--archive', '--input', input, '--out', out], { stdio: 'pipe', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    expect(readdirSync(out).filter((f) => /^\d/.test(f)).sort()).toEqual(['0.9.6', version].sort());
   });
 });

@@ -29,20 +29,32 @@ const end = Date.now() + LIMIT, left = () => end - Date.now();
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
-/** Words from the host, safe to print: one line of plain characters, and nothing GitHub's log would take for a command. */
-const safe = (x, most = 60) => (typeof x === 'string' ? x.slice(0, most).replace(/[^\x20-\x7e]/g, '?').replace(/::/g, ':.') : `something that isn’t text (${Array.isArray(x) ? 'a list' : x === null ? 'null' : typeof x})`);
+/** Words from the host, safe to print: one line of plain characters, and nothing GitHub's log would take for a command (`::name::`, or the older `##[name]`). */
+const safe = (x, most = 60) => (typeof x === 'string' ? x.slice(0, most).replace(/[^\x20-\x7e]/g, '?').replace(/::/g, ':.').replace(/##/g, '#.') : `something that isn’t text (${Array.isArray(x) ? 'a list' : x === null ? 'null' : typeof x})`);
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 const print = (t) => { try { writeSync(1, `${t}\n`); } catch { /* the exit code still says it */ } };
 
-/** As a visitor's browser asks, and as a script asks: a file that is only wrong for one of them is still wrong. */
-const ASKING = {
-  browser: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', accept: '*/*', 'accept-language': 'en-GB,en;q=0.9', 'sec-fetch-dest': 'script', 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'cross-site' },
-  script: { 'user-agent': 'bwalletx-connect-watch' },
+/**
+ * How it asks. As the pages that load the script do, with their Origin and Referer, as a plain script tag, and as a script: a file that is only wrong for one
+ * of them is still wrong. Pages and browsers are picked anew each run. ⚠ A host can still tell this from a real visitor (docs/HOSTED.md, "What it can't see").
+ */
+const PAGES = ['https://bwalletx.com', 'https://www.bchatx.com', 'https://bsheetsx.com', 'https://bwriterx.com', 'https://bmovies.app', 'https://bgamesx.com', 'https://bjobsx.com', 'https://bmusicx.com'];
+const BROWSERS = {
+  'Chrome on a Mac': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+  'Chrome on Windows': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+  'Chrome on Android': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36',
+  'Safari on an iPhone': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1',
 };
+const LANGUAGES = ['en-GB,en;q=0.9', 'en-US,en;q=0.9', 'de-DE,de;q=0.9,en;q=0.8', 'ja-JP,ja;q=0.9'];
+const mix = (x) => x.map((v) => [Math.random(), v]).sort(([a], [b]) => a - b).map(([, v]) => v);
+const pages = mix(PAGES), browsers = mix(Object.keys(BROWSERS)), languages = mix(LANGUAGES);
+const visitor = (i, origin) => ({ who: `${browsers[i]}, on a page of ${pages[i]}${origin ? '' : ', with a plain script tag'}`, headers: {
+  'user-agent': BROWSERS[browsers[i]], accept: '*/*', 'accept-language': languages[i], ...(origin ? { origin: pages[i] } : {}), referer: `${pages[i]}/`, 'sec-fetch-dest': 'script', 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'cross-site' } });
+const VISITORS = [visitor(0, true), visitor(1, true), visitor(2, false), { who: 'a script', headers: { 'user-agent': 'bwalletx-connect-watch' }, cache: 'no-store' }];
 /** A network that fails. Any other failure is an answer that made no sense, or a wrong certificate. */
 const NETWORK = /^(ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EPIPE|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET|TimeoutError|AbortError)$/;
 
-const found = { alarm: new Set(), warning: new Set(), note: new Set() }; let again = AGAIN, more = false;
+const found = { alarm: new Set(), warning: new Set(), note: new Set() }; let again = AGAIN, more = false, asWas = 0;
 function say(kind, path, what) {
   const line = `${path} ${what}`; if (found[kind].has(line)) return;
   if (found[kind].size >= MOST_ALARMS) { if (!more) print('  … and more'); more = true; return; }
@@ -57,13 +69,13 @@ function finish() {
 }
 
 /** One file, or null when there is nothing to compare: the reason has been said already. */
-async function get(path, most, as = 'browser') {
+async function get(path, most, as = VISITORS[0]) {
   let why = '', odd = false;
   for (let i = 0; i < TRIES; i++) {
     if (i) { if (again <= 0 || left() < WAIT * i) break; again--; await pause(WAIT * i); }
     if (left() <= 0) { why ||= 'wasn’t reached in time'; break; }
     try {
-      const r = await fetch(host + path, { redirect: 'manual', cache: 'no-store', headers: ASKING[as], signal: AbortSignal.timeout(Math.max(1, Math.min(TIMEOUT, left()))) });
+      const r = await fetch(host + path, { redirect: 'manual', cache: as.cache ?? 'default', headers: as.headers, signal: AbortSignal.timeout(Math.max(1, Math.min(TIMEOUT, left()))) });
       if (r.status >= 300 && r.status < 400) { alarm(path, `redirects to ${safe(r.headers.get('location'), 200)}; it never should`); return null; }
       // Busy, or keeping robots out: nothing was served, so nothing is known.
       if (r.status >= 500 || [403, 408, 425, 429].includes(r.status)) { why = `answered ${r.status}`; odd = false; await r.body?.cancel().catch(() => {}); continue; }
@@ -85,8 +97,9 @@ async function script(path, allowed, list, as) {
   if (r.status !== 200) { alarm(path, `answered ${r.status}`); return; }
   typed(path, r, 'text/javascript');
   const hash = sha256(r.body), is = Object.keys(list.versions).find((v) => list.versions[v].sha256 === hash);
-  if (!is) alarm(path, `is a file that was never released (sha256 ${hash})`);
-  else if (!allowed.includes(is)) alarm(path, `serves ${is}; only ${allowed.join(' or ')} should be there`);
+  if (allowed.includes(is)) return;
+  alarm(path, is ? `serves ${is}; only ${allowed.join(' or ')} should be there` : `is a file that was never released (sha256 ${hash})`);
+  if (asWas++ < MOST_ALARMS) print(`  seen: ${path} as ${as?.who ?? VISITORS[0].who}`); // watch-hosted.sh leaves these lines out when it asks whether the alarm changed
 }
 
 /** What it says about itself: the versions it names that are ours, or null when it can't be read. */
@@ -136,8 +149,8 @@ const broke = (what) => (e) => alarm(what, `couldn’t be read without an error 
 process.on('uncaughtException', (e) => { broke('the check')(e); finish(); }); process.on('unhandledRejection', (e) => { broke('the check')(e); finish(); });
 setTimeout(() => { warn('the check', `ran out of time after ${Math.round(LIMIT / 1000)} seconds`); finish(); }, LIMIT);
 
-// The channels first, and asked twice: that is what sites load by themselves.
-for (const [c, { now }] of Object.entries(list.channels)) for (const as of ['browser', 'script']) await script(`/${c}/connect.js`, now, list, as).catch(broke(`/${c}/connect.js`));
+// The channels first, and asked in every way: that is what sites load by themselves.
+for (const [c, { now }] of Object.entries(list.channels)) for (const as of VISITORS) await script(`/${c}/connect.js`, now, list, as).catch(broke(`/${c}/connect.js`));
 const live = await manifest(list).catch((e) => { broke('/channels.json')(e); return null; });
 for (const v of Object.keys(list.versions)) await version(v, list, live).catch(broke(`/${v}/`));
 finish();
