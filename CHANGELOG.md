@@ -16,8 +16,8 @@
   `onStart` says that a pairing has begun.
 - Connecting inside a frame on a phone stops at once with `TOP_PAGE_NEEDED`, because phones open the app only from the
   page itself.
-- When a newer pairing is made in another tab, the older tab takes it up. Signing out also ends a sign-in that is still
-  being finished.
+- When a newer pairing is made in another tab, the older tab takes it up. Signing out ends the pairing of the page
+  it is done on, also one that is still being finished, and never a newer one of another tab.
 - A payment whose answer never came is reported as one that may have happened, and is never sent a second time.
 
 ## 0.9.8 (29 Dec 2026)

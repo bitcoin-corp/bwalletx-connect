@@ -299,6 +299,8 @@ interface OnePage {
   outs: number;
   /** Pairings this page itself waits for: their return, in this same tab, is theirs. */
   waiting: Set<string>;
+  /** The pairing this page is connected with, in the browser's own storage: what a Disconnect here ends (leavePairing). */
+  uses: { channel: string | null; wallet: PairedWallet | null };
 }
 // One for the page, also when it holds two copies of this module (the CommonJS entries each carry their own).
 const onePage = ((globalThis as unknown as Record<symbol, OnePage | undefined>)[Symbol.for('bwalletx.connect.return.v1')] ??= {
@@ -307,6 +309,7 @@ const onePage = ((globalThis as unknown as Record<symbol, OnePage | undefined>)[
   verified: null,
   outs: 0,
   waiting: new Set(),
+  uses: { channel: null, wallet: null },
 });
 const isReturnHash = (h: string) => /(^#|&)bwx=ok(&|$)/.test(h);
 function stripReturnHash() {
@@ -610,9 +613,8 @@ class Link {
         if (this.waiting.size && awake()) this.later(Math.random() * 200);
       },
       gone: () => {
-        if (this.forgotten) return;
-        this.drop();
-        this.endAll();
+        // This tab may be the one that is connected: then it is the one that can tell the wallet.
+        void this.forget();
       },
     });
     // Another tab of this site may use the same stored pairing: its numbers and ours are one row, or the wallet would
@@ -1206,7 +1208,12 @@ class Link {
     this.close();
   }
 
-  async forget() {
+  private going: Promise<void> | null = null;
+  forget(): Promise<void> {
+    return (this.going ??= this.leave());
+  }
+
+  private async leave() {
     if (this.forgotten) return;
     this.leaving = true;
     try {
@@ -1254,7 +1261,7 @@ class Link {
       }
       return null;
     };
-    return new Proxy({} as PairedWallet, {
+    const wallet = new Proxy({} as PairedWallet, {
       get: (_t, method) => {
         if (method === 'close') return () => this.close();
         if (method === 'forget') return () => this.forget();
@@ -1264,6 +1271,8 @@ class Link {
         return (params: unknown) => local(method, params) ?? this.call(method, params ?? {});
       },
     });
+    if (this.key === DEFAULT_KEY && this.storage === defaultStorage()) onePage.uses = { channel: this.p.c, wallet };
+    return wallet;
   }
 }
 
@@ -1699,6 +1708,7 @@ async function takeReturn(opts: ResumeOptions): Promise<ResumedPairing | null | 
   const out = onePage.outs !== outs;
   if (!again || again.taken || out) {
     got.ws.onclose = null;
+    if (out) await goodbye(got);
     got.ws.close();
     if (out) await dropPending(returns, frag.rid);
     return again && !out ? joinTaken(opts, again, frag, href, returns, storage, key) : null;
@@ -1709,6 +1719,7 @@ async function takeReturn(opts: ResumeOptions): Promise<ResumedPairing | null | 
   const stored: StoredPairing = { v: 1, c: p.c, r: p.r, s: p.s, k: got.wk, ...got.sealer.counters, pairedAt: Date.now(), sc: p.sc, sd: again.via ?? 'app', ...(v2 && { wv: 2 as const }) };
   if (onePage.outs !== outs) {
     got.ws.onclose = null;
+    await goodbye(got);
     got.ws.close();
     return null;
   }
@@ -1724,6 +1735,10 @@ async function takeReturn(opts: ResumeOptions): Promise<ResumedPairing | null | 
   if (got.ws.readyState === OPEN) link.adopt(got.ws);
   return { wallet: link.wallet(login ?? undefined), login, page: pageBack(p, href) };
 }
+
+/** Signed out before it was stored: the wallet doesn't keep it either. */
+const goodbye = (g: { sealer: Sealer; ws: SocketLike }) =>
+  within(GOODBYE_MS, g.sealer.send({ t: 'close', reason: 'site unpaired' }, (f) => g.ws.send(JSON.stringify(f)))).catch(() => {});
 
 /** The page to go on to: only one on this very origin. */
 const pageBack = (p: PendingReturn, href: string) => (p.page && isAllowedReturn(p.page, new URL(href || p.page).origin) ? p.page : null);
@@ -1828,13 +1843,46 @@ export async function endResume(): Promise<boolean> {
   const { back, verified } = onePage;
   onePage.outs++;
   Object.assign(onePage, { hash: '', back: null, verified: null });
-  void back?.then((r) => r && r !== 'unfinished' && r.wallet.close(), () => {});
+  void back?.then((r) => (r && r !== 'unfinished' ? r.wallet.forget() : undefined)).catch(() => {});
   if (!verified) return false;
   await verified.catch(() => {});
   return true;
 }
 /** Test hook: as on a fresh page. */
-export const _resetResume = () => void Object.assign(onePage, { hash: '', back: null, verified: null });
+export const _resetResume = () => void Object.assign(onePage, { hash: '', back: null, verified: null, uses: { channel: null, wallet: null } });
+
+/** The pairing in the browser's own storage. */
+async function storedHere(): Promise<StoredPairing | null> {
+  try {
+    return parseStored(await defaultStorage().getItem(DEFAULT_KEY));
+  } catch {
+    return null;
+  }
+}
+/** The page shows somebody as signed in, from the site's session: with the pairing that is stored now, if there is one. */
+export async function notePairing(): Promise<void> {
+  const channel = (await storedHere())?.c;
+  if (channel && channel !== onePage.uses.channel) onePage.uses = { channel, wallet: null };
+}
+/**
+ * Disconnected on this page: the pairing it uses ends, also one that is still being finished, and the wallet and the other
+ * tabs are told. ⚠ Only that one: a newer pairing that another tab has made since is that tab's, and stays. `left`: it is
+ * gone from this browser. `posted`: as endResume.
+ */
+export function leavePairing(): { left: Promise<void>; posted: Promise<boolean> } {
+  const { channel, wallet } = onePage.uses;
+  onePage.uses = { channel: null, wallet: null };
+  const posted = endResume();
+  const left = (async () => {
+    await wallet?.forget();
+    if (!channel || (await storedHere())?.c !== channel) return;
+    // Nobody here holds it (the page was loaded again since): this removes it, and tells the tabs that do.
+    const w = await restorePairing();
+    if (onePage.uses.wallet === w) onePage.uses = { channel: null, wallet: null };
+    await w?.forget();
+  })().catch(() => {});
+  return { left, posted };
+}
 
 /**
  * The wallet from a pairing stored by an earlier `pairBwalletX`, or null if there is none.
@@ -1851,7 +1899,7 @@ export async function restorePairing(opts: PairConnectionOptions = {}): Promise<
   return new Link(p, sealer, storage, key, opts.socket ?? defaultSocket(), opts.callTimeoutMs ?? 120_000, opts.onWake ?? onPageWake, { openPrompt: opts.openPrompt }).wallet();
 }
 
-/** Delete the stored pairing without telling the wallet. */
+/** Delete the stored pairing without telling the wallet (one that is still being finished ends as with `forget()`). */
 export async function clearPairing(opts: Pick<PairConnectionOptions, 'storage' | 'storageKey'> = {}) {
   void endResume();
   const storage = opts.storage === undefined ? defaultStorage() : (opts.storage ?? memoryStorage());

@@ -59,6 +59,8 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
     code?: string;
     ws?: SocketLike;
     sealer?: Sealer;
+    /** The site said that the pairing is over. */
+    closed?: boolean;
     requests: string[];
     /** Of those: their ids, and what each spend said it was for. */
     ids: string[];
@@ -144,6 +146,7 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       }
       if (!state.sealer || !isSealed(f)) return;
       const m = (await state.sealer.open(f)) as PairMessage | null;
+      if (m?.t === 'close') state.closed = true;
       if (m?.t !== 'req') return;
       // A repeated id gets the stored answer, sealed afresh (bWalletX ReplyBook: never run twice).
       const seen = answers.get(m.id);

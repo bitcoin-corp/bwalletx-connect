@@ -473,7 +473,7 @@ It returns `{ identityKey, signature, nonce, method, wallet }`. Post the first t
 | `pairBwalletX({ onLink, onCode, storage?, signal?, socket?, origin?, relay? })` | Pair over the relay. Resolves with a wallet when the user taps Connect. |
 | `restorePairing({ storage? })` | The wallet from a stored pairing, or `null`. It connects on the first call. |
 | `resumeConnect({ verify?, goBack? })` | Finish connecting when the person comes back from the wallet on the same phone. See above. |
-| `clearPairing()` | Delete the stored pairing without telling the wallet. Call it when the person signs out. |
+| `clearPairing()` | Delete the stored pairing, whichever it is, and end a return that is still being finished. The wallet isn't told: `wallet.forget()` does that. The provider's `disconnect()` and `<bwalletx-signin>` do both. |
 | `wallet.close()` / `wallet.forget()` | On a paired wallet: close the socket, or unpair and delete it. |
 | `connectBwalletX(opts)` | The wallet-finding half of `signInWithBwalletX`. |
 | `renderButton(el, { onClick?, subtitle? })` | Draws the gold button into `el`. |

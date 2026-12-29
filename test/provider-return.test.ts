@@ -3,7 +3,8 @@ import { createRequire } from 'node:module';
 import { PrivateKey } from '@bsv/sdk';
 import { StrictMode, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pairBwalletX, _resetResume } from '../src/pair';
+import { defineBwalletxSignin } from '../src/element';
+import { pairBwalletX, restorePairing, _resetResume } from '../src/pair';
 import { BwalletXProvider, useBwalletX, type BwalletXContextValue } from '../src/react';
 import { FakeRelay } from './fake-relay';
 import { fakePhone } from './phone';
@@ -32,7 +33,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string) => {
     posts.push(url);
     if (url === '/verify' && verifying) await verifying;
-    return new Response(JSON.stringify({ handle: 'ann' }), { headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ handle: 'ann', ...(url === '/session' && { identityKey: `02${'ab'.repeat(32)}` }) }), { headers: { 'content-type': 'application/json' } });
   });
 });
 afterEach(() => {
@@ -42,14 +43,14 @@ afterEach(() => {
 });
 
 /** The provider on a page, in development mode, where every effect runs twice. */
-const page = () => {
+const page = (more: { sessionUrl?: string } = {}) => {
   const el = document.createElement('div');
   document.body.append(el);
   const root = createRoot(el);
   roots.push(root);
   const seen: { now: BwalletXContextValue } = { now: null! };
   const See = () => ((seen.now = useBwalletX()), null);
-  root.render(createElement(StrictMode, null, createElement(BwalletXProvider, { verifyUrl: '/verify', challengeUrl: '/challenge', logoutUrl: '/logout', autoConnect: false }, createElement(See))));
+  root.render(createElement(StrictMode, null, createElement(BwalletXProvider, { verifyUrl: '/verify', challengeUrl: '/challenge', logoutUrl: '/logout', autoConnect: false, ...more }, createElement(See))));
   return { seen, root };
 };
 /** The wallet has come back to this new tab. */
@@ -68,7 +69,26 @@ const returned = async () => {
   return { phone, key: root.toPublicKey().toString() };
 };
 /** The tab that started it is another one; here both are in one process. */
-const _forgetWaiting = () => (globalThis as unknown as Record<symbol, { waiting: Set<string> }>)[Symbol.for('bwalletx.connect.return.v1')]!.waiting.clear();
+const shared = () => (globalThis as unknown as Record<symbol, { waiting: Set<string>; back: unknown }>)[Symbol.for('bwalletx.connect.return.v1')]!;
+const _forgetWaiting = () => shared().waiting.clear();
+
+const KEY = 'bwalletx.connect.pairing.v1';
+const stored = () => JSON.parse(localStorage.getItem(KEY) ?? 'null') as { c: string } | null;
+/** A pairing from before this page was loaded. */
+const paired = async () => {
+  await pairBwalletX({ origin: ORIGIN, socket: relay.socket, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, PrivateKey.fromRandom(), { v2: true }) });
+  _resetResume();
+};
+/** Another tab pairs again: this page only sees what is in the browser's storage. */
+const inAnotherTab = async () => {
+  const m = new Map<string, string>();
+  await pairBwalletX({
+    origin: ORIGIN, socket: relay.socket, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, PrivateKey.fromRandom(), { v2: true }),
+    storage: { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) },
+  });
+  localStorage.setItem(KEY, m.get(KEY)!);
+  return stored();
+};
 
 describe('BwalletXProvider, when the wallet comes back', () => {
   it('connected and signed in, and the sign-in is posted once', async () => {
@@ -109,5 +129,93 @@ describe('BwalletXProvider, when the wallet comes back', () => {
     await wait(50);
     expect(posts.lastIndexOf('/logout')).toBeGreaterThan(posts.indexOf('/verify'));
     expect(seen.now).toMatchObject({ signedIn: false, identityKey: null, wallet: null });
+  });
+
+  it('…and the pairing is gone at once, and the wallet is told', async () => {
+    const { phone } = await returned();
+    let through = () => {};
+    verifying = new Promise((r) => (through = r));
+    const { seen } = page();
+    await until(() => posts.includes('/verify'));
+    expect(stored()).toBeTruthy();
+    expect(seen.now.walletId).toBeNull(); // nothing on screen says yet that there is one
+    await seen.now.disconnect();
+    expect(stored()).toBeNull();
+    expect(await restorePairing()).toBeNull();
+    await until(() => phone.closed);
+    through();
+    await wait(50);
+    expect(stored()).toBeNull();
+  });
+
+  it('signed out before the pairing is even finished: it is never stored, and the wallet is told', async () => {
+    const { phone } = await returned();
+    // The wallet's word is still on its way.
+    const send = phone.ws!.send.bind(phone.ws!);
+    const held: string[] = [];
+    phone.ws!.send = (d: string) => void held.push(d);
+    const { seen } = page();
+    await until(() => held.length);
+    await seen.now.disconnect();
+    phone.ws!.send = send;
+    held.forEach(send);
+    await until(() => phone.closed);
+    expect(stored()).toBeNull();
+    expect(posts).not.toContain('/verify');
+  });
+
+  it('loaded again, so only the session says who it is: Disconnect ends the pairing as well', async () => {
+    await paired();
+    const { seen } = page({ sessionUrl: '/session' });
+    await until(() => seen.now?.signedIn);
+    expect(seen.now.wallet).toBeNull();
+    await seen.now.disconnect();
+    expect(stored()).toBeNull();
+  });
+
+  it('a newer pairing, made in another tab, stays when the older tab disconnects', async () => {
+    await returned();
+    const { seen } = page();
+    await until(() => seen.now?.signedIn);
+    const newer = await inAnotherTab();
+    await seen.now.disconnect();
+    expect(stored()).toEqual(newer);
+  });
+});
+
+describe('<bwalletx-signin>', () => {
+  const element = (attrs: Record<string, string>) => {
+    defineBwalletxSignin();
+    const el = document.createElement('bwalletx-signin') as HTMLElement & { signOut(): Promise<void>; state: string };
+    for (const [k, v] of Object.entries({ 'verify-url': '/verify', 'challenge-url': '/challenge', 'logout-url': '/logout', 'lookup-url': 'off', ...attrs })) el.setAttribute(k, v);
+    document.body.append(el);
+    return el;
+  };
+
+  it('Disconnect after the wallet came back: nothing is left to restore, and the wallet is told', async () => {
+    const { phone } = await returned();
+    const el = element({});
+    await until(() => el.state === 'signed-in');
+    expect(stored()).toBeTruthy();
+    await el.signOut();
+    expect(await restorePairing()).toBeNull();
+    await until(() => phone.closed);
+  });
+
+  it('…also when the page was loaded again since', async () => {
+    await paired();
+    const el = element({ 'session-url': '/session' });
+    await until(() => el.state === 'signed-in');
+    await el.signOut();
+    expect(await restorePairing()).toBeNull();
+  });
+
+  it('a newer pairing, made in another tab, stays', async () => {
+    await paired();
+    const el = element({ 'session-url': '/session' });
+    await until(() => el.state === 'signed-in');
+    const newer = await inAnotherTab();
+    await el.signOut();
+    expect(stored()).toEqual(newer);
   });
 });
