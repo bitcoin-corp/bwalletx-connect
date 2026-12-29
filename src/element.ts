@@ -77,6 +77,7 @@ import { signInAndVerify, type Challenge } from './signin.js';
 import { requestAccess, type AccessChallengeLike } from './access-client.js';
 import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
+import { pictureAddress } from './address.js';
 import { disconnect } from './disconnect.js';
 import { draw, h, svgNode, svgText, type Shape } from './dom.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
@@ -456,7 +457,8 @@ function createClass(): CustomElementConstructor {
       if (state === 'signed-in' && acct) {
         this.#hideTip();
         const name = accountLabel(acct);
-        const avatar = acct.avatarUrl ?? avatarUrlFor(acct.identityKey);
+        // https or data:image/ only, else the one made from the key. An empty avatar-url means none.
+        const avatar = acct.avatarUrl === '' ? null : pictureAddress(acct.avatarUrl) ?? avatarUrlFor(acct.identityKey);
         const initial = (name.replace(/^\$/, '').charAt(0) || 'b').toUpperCase();
         // referrerpolicy before src: the picture is asked for as soon as src is set.
         const img = avatar ? h('img', { alt: '', referrerpolicy: 'no-referrer', src: avatar }) : null;

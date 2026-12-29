@@ -5,6 +5,7 @@
  */
 import { SLOT_IDS, isSlotId, slotPath, type BappManifest, type SlotId } from './manifest.js';
 import { detectWalletUA, walletState } from './wallet.js';
+import { pageAddress, pictureAddress } from '../address.js';
 import { draw, h, svgNode, svgText, type Shape } from '../dom.js';
 
 export const TOKENS = {
@@ -43,10 +44,15 @@ function emit(el: HTMLElement, type: string, detail: unknown, cancelable = false
   return el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true, cancelable }));
 }
 
-/** Fire bapp-navigate; unless prevented (or navigate="manual"), go to the path. */
+/**
+ * Fire bapp-navigate; unless prevented (or navigate="manual"), go to the path. Checked here too, at the press: a manifest
+ * can change after it was drawn. A path that isn't a page of this site goes nowhere, and no event carries it.
+ */
 function navigate(el: HTMLElement, detail: { slot?: SlotId; path: string | null }): void {
+  const to = pageAddress(detail.path);
+  if (detail.path !== null && !to) return;
   const ok = emit(el, 'bapp-navigate', { ...detail, source: 'web' }, true);
-  if (ok && detail.path && el.getAttribute('navigate') !== 'manual') location.assign(detail.path);
+  if (ok && to && el.getAttribute('navigate') !== 'manual') location.assign(to);
 }
 
 abstract class ShellElement extends Base {
@@ -106,7 +112,8 @@ export class BwalletxBarElement extends ShellElement {
     const active = this.active;
     const slots = SLOT_IDS.map((id) => {
       const s = m?.slots[id];
-      const enabled = !!s?.enabled;
+      // A slot is never hidden, so one that leads off this site is greyed out like one that isn't used.
+      const enabled = !!s?.enabled && (s.path === undefined || !!pageAddress(s.path));
       const label = s?.label ?? DEFAULT_LABELS[id];
       const attrs = { type: 'button', 'data-slot': id, 'aria-current': active === id && 'page', disabled: !enabled, 'aria-disabled': !enabled && 'true' };
       if (id === 'b') {
@@ -122,7 +129,8 @@ export class BwalletxBarElement extends ShellElement {
   }
   private go(id: SlotId): void {
     const m = this._manifest;
-    if (!m || !m.slots[id]?.enabled) return;
+    const path = m && slotPath(m, id);
+    if (!m || !m.slots[id]?.enabled || (path && !pageAddress(path))) return;
     this.active = id;
     navigate(this, { slot: id, path: slotPath(m, id) });
   }
@@ -140,8 +148,9 @@ export class BwalletxBarElement extends ShellElement {
     b.addEventListener('click', () => {
       if (this.held) { this.held = false; return; }
       if (!this._manifest?.slots.b.enabled) return;
-      emit(this, 'bapp-b-press', { path: slotPath(this._manifest, 'b') });
       const p = slotPath(this._manifest, 'b');
+      if (p && !pageAddress(p)) return;
+      emit(this, 'bapp-b-press', { path: p });
       if (p) this.go('b');
     });
   }
@@ -176,13 +185,14 @@ export class BwalletxTopbarElement extends ShellElement {
     const name = this.getAttribute('title') ?? m?.name ?? '';
     const sub = this.getAttribute('subtitle');
     const initials = name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) || 'b';
+    const icon = pictureAddress(m?.icon);
     const strip = this.getAttribute('strip') !== 'off';
     const tool = (act: string, label: string, icon: Shape, run: () => void) => {
       const b = h('button', { type: 'button', class: 'btn', 'data-act': act, 'aria-label': label }, svgNode(icon));
       b.addEventListener('click', run);
       return b;
     };
-    const app = h('button', { type: 'button', class: 'btn app', 'data-act': 'drawer', 'aria-label': `${name || 'App'} home and sections`, 'aria-haspopup': 'true' }, m?.icon ? h('img', { src: m.icon, alt: '' }) : initials);
+    const app = h('button', { type: 'button', class: 'btn app', 'data-act': 'drawer', 'aria-label': `${name || 'App'} home and sections`, 'aria-haspopup': 'true' }, icon ? h('img', { src: icon, alt: '' }) : initials);
     app.addEventListener('click', () => {
       if (!emit(this, 'bapp-drawer-toggle', {}, true)) return;
       const id = this.getAttribute('drawer');
@@ -226,7 +236,10 @@ export class BwalletxDrawerElement extends ShellElement {
     const cur = this.getAttribute('current') ?? (typeof location !== 'undefined' ? location.pathname : '/');
     const items = m ? [{ label: 'Home', path: m.home }, ...m.drawer] : [];
     const links = items.map((it, i) => {
-      const a = h('a', { href: it.path, 'data-i': i, 'aria-current': it.path === cur && 'page' }, 'icon' in it && !!it.icon && h('img', { src: it.icon, alt: '' }), it.label);
+      const href = pageAddress(it.path);
+      if (!href) return null; // the address a middle click or "open in a new tab" uses, so a bad one is never drawn
+      const icon = 'icon' in it ? pictureAddress(it.icon) : null;
+      const a = h('a', { href, 'data-i': i, 'aria-current': it.path === cur && 'page' }, icon && h('img', { src: icon, alt: '' }), it.label);
       a.addEventListener('click', (e) => {
         e.preventDefault();
         this.toggle(false);

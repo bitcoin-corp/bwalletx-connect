@@ -30,6 +30,7 @@ import { pairingModal } from './modal.js';
 import { markNode, SIGNIN_CSS } from './element.js';
 import { draw, h } from './dom.js';
 import { disconnect } from './disconnect.js';
+import { clearPairing } from './pair.js';
 import { BWALLETX_TYPE, forgetWalletChoice, rememberWalletChoice, rememberedWalletChoice } from './choice.js';
 import type { Substrate } from './wallets.js';
 import { keepBundled } from './runtime.js';
@@ -203,8 +204,12 @@ function createClass(): CustomElementConstructor {
       }
     }
 
-    disconnect() {
-      void disconnect();
+    /**
+     * Clears the connection here. { wallet: true } also tells the wallet: only from a button the person pressed (this one's
+     * own press does), never when a session expires.
+     */
+    disconnect(o?: { wallet?: boolean }) {
+      void (o?.wallet === true ? disconnect() : clearPairing());
       this.#key = null; this.#paymail = null; dropLegacyConnectedKey();
       if (rememberedWalletChoice()?.type === BWALLETX_TYPE) forgetWalletChoice();
       this.#set('available');
@@ -226,7 +231,7 @@ function createClass(): CustomElementConstructor {
       if (s === 'connected' && this.#key) {
         const name = handleLabel(this.#key, this.#paymail);
         const chip = h('button', { type: 'button', class: 'chip', part: 'button chip', title: 'Connected to bWalletX. Click to disconnect.', 'aria-label': `Connected as ${name}. Disconnect` }, mark(), label(name), h('span', { class: 'dot', 'aria-hidden': 'true' }));
-        chip.onclick = () => this.disconnect();
+        chip.onclick = () => this.disconnect({ wallet: true });
         draw(this.#root, css, chip);
         return;
       }

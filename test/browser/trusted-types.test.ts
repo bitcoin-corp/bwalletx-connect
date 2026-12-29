@@ -5,6 +5,7 @@
  *   pnpm build && CHROME=<path to Chrome> pnpm test:chrome
  *   OLD_BUILD=<folder>   that folder's bwalletx-connect.global.js and bwalletx-shell.global.js draw every screen too,
  *                        and each picture must be the same, byte for byte
+ *                        (0.9.10 fails on the two sheets with other wallets folded: it never folded them)
  *   PICTURES=<folder>    keeps the pictures
  *
  * The relay is a local copy (test/fixtures/relay.mjs). Nothing reaches relay.bwallet.space.
@@ -71,8 +72,6 @@ const SCREENS: [name: string, words: string[], device?: Device][] = [
   ['app shell', [NASTY.slice(0, 40), '<i>Market</i>', '<b>sub</b>']],
   ['app shell in the wallet, menu open', ['<u>Studio</u>', '← Back to bWalletX']],
 ];
-/** Meant to look different from 0.9.10, where the list was never folded. */
-const CHANGED = ['sheet: other wallets folded', 'sheet: other wallets folded, phone'];
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" fill="#f5b800"/></svg>';
 /** Notes every broken rule and every message this window hears. */
 const WATCH = `window.__bad=[];window.__heard=[];addEventListener('securitypolicyviolation',(e)=>__bad.push(e.effectiveDirective+' '+(e.sample||e.blockedURI)));addEventListener('message',(e)=>__heard.push(e.data));`;
@@ -222,7 +221,7 @@ describe.skipIf(!CHROME)('on a page that allows no markup from strings', { timeo
     const was = await draw(name, device, { rules: null, code: builds(OLD_BUILD) });
     keep(was.picture, 'old');
     await was.context.close();
-    expect(now.picture.equals(was.picture), 'looks as it did').toBe(!CHANGED.includes(name));
+    expect(now.picture.equals(was.picture), 'looks as it did').toBe(true);
   });
 
   it('"Other wallets" by keyboard: folded rows are skipped, Enter opens them, Enter folds them', async () => {
@@ -304,6 +303,38 @@ describe.skipIf(!CHROME)('on a page that allows no markup from strings', { timeo
     expect(await kept()).toBe(false);
     phone.ws?.close();
     await s.clean();
+    await s.context.close();
+  });
+
+  it('a manifest can’t run script or lead off the site, on a page with no rules: click and middle click', async () => {
+    const s = await site(['/shell.js'], { rules: null });
+    let opened = 0;
+    s.context.on('page', () => void opened++);
+    const bad = ['javascript:window.__ran=1', 'JaVaScRiPt:window.__ran=1', '  javascript:window.__ran=1', 'java\tscript:window.__ran=1', 'java\nscript:window.__ran=1', 'data:text/html,<script>opener.__ran=1</script>', 'blob:https://site.example/1', '//other.example'];
+    await s.page.evaluate((bad) => {
+      const slot = (path: string) => ({ path, enabled: true });
+      const drawer = document.createElement('bwalletx-drawer') as HTMLElement & { manifest: unknown };
+      const bar = document.createElement('bwalletx-bar') as typeof drawer;
+      drawer.setAttribute('open', '');
+      document.getElementById('stage')!.append(bar, drawer);
+      const m = { version: 1, name: 'App', icon: bad[0], home: bad[0], slots: Object.fromEntries(['wallet', 'exchange', 'b', 'feed', 'chat'].map((id, i) => [id, slot(bad[i]!)])), drawer: [...bad.map((path, i) => ({ label: `Bad ${i}`, path, icon: path })), { label: 'Good', path: '/frame' }, { label: 'Turns bad', path: '/later' }] };
+      drawer.manifest = bar.manifest = m;
+      m.drawer.at(-1)!.path = bad[0]!; // after it was drawn
+    }, bad);
+    const links = s.page.locator('bwalletx-drawer a');
+    expect(await links.allTextContents()).toEqual(['Good', 'Turns bad']);
+    expect(await s.page.locator('bwalletx-bar button:not([disabled])').count()).toBe(0);
+    await links.nth(0).click({ button: 'middle' });
+    await links.nth(1).click({ button: 'middle' });
+    await expect.poll(() => opened).toBe(2);
+    // A middle click goes to the link's own address, so that is what must be good. (The new tab itself is out of this test's reach.)
+    expect(await links.evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href))).toEqual([`${ORIGIN}/frame`, `${ORIGIN}/later`]);
+    await links.nth(1).click();
+    await s.page.waitForTimeout(150);
+    expect([s.page.url(), await s.page.evaluate(() => window.__ran), s.asked]).toEqual([`${ORIGIN}/`, undefined, []]);
+    await s.page.evaluate(() => document.querySelector('bwalletx-drawer')!.setAttribute('open', ''));
+    await links.nth(0).click();
+    await s.page.waitForURL(`${ORIGIN}/frame`);
     await s.context.close();
   });
 

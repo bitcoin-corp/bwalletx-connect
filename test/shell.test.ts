@@ -140,7 +140,7 @@ describe('<bwalletx-bar>', () => {
     const el = mountBar(); el.removeAttribute('navigate');
     const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
     slotBtn(el, 'chat').click();
-    expect(assign).toHaveBeenCalledWith('/chat');
+    expect(assign).toHaveBeenCalledWith(`${location.origin}/chat`);
     el.addEventListener('bapp-navigate', (e) => e.preventDefault());
     slotBtn(el, 'wallet').click();
     expect(assign).toHaveBeenCalledTimes(1);

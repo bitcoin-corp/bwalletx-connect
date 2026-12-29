@@ -453,6 +453,8 @@ button.onclick = () => void disconnect();
 
 It forgets the stored phone pairing, as `clearPairing()` does, and posts `{ type: 'bwallet:disconnect' }` to your page, which the bWalletX extension listens for. The extension then asks before your site can read the identity key again. What else the person allowed your site stays allowed until they remove it in bWalletX. If you hold a paired wallet, `wallet.forget()` tells the phone too. End your own session yourself.
 
+`<bwalletx-button>`'s own `disconnect()` and React's work alike. The button's `disconnect()` clears the connection on the page and doesn't tell the wallet; `disconnect({ wallet: true })` does both.
+
 In React, `disconnect()` from `useBwalletX()` ends the page's session and doesn't tell the wallet. `disconnect({ wallet: true })` does both. Use it only from a button the person pressed, never when a session expires:
 
 ```tsx
@@ -533,7 +535,7 @@ Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'
 
 ![bApp shell at 390px](docs/screens/shell-390.png)
 
-1. Serve `/.well-known/bapp.json` (schema: [`schema/bapp.schema.json`](schema/bapp.schema.json), sample: [`examples/bapp.bmovies.json`](examples/bapp.bmovies.json)). All paths are same-origin; a slot you don't use is `"enabled": false` (shown greyed out, never hidden).
+1. Serve `/.well-known/bapp.json` (schema: [`schema/bapp.schema.json`](schema/bapp.schema.json), sample: [`examples/bapp.bmovies.json`](examples/bapp.bmovies.json)). All paths are same-origin (checked again when they are drawn and pressed: another address is left out of the drawer, and its slot is greyed out); a slot you don't use is `"enabled": false` (shown greyed out, never hidden).
 2. Add the elements:
 
 ```html

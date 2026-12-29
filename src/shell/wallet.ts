@@ -3,6 +3,7 @@
  * follows `bapp:navigate {slot}` from the wallet, and reports `bapp:active {slot}` back.
  * Protocol: docs/SHELL-PROTOCOL.md.
  */
+import { pageAddress } from '../address.js';
 import { isSlotId, slotPath, type BappManifest, type SlotId } from './manifest.js';
 
 /** Wallet web origins allowed to drive a framed bApp. Extension origins are passed in by the app. */
@@ -126,9 +127,11 @@ export class ShellBridge {
       const path = slotPath(this.manifest, d.slot);
       if (d.slot !== 'b' && !path) return; // disabled or not in the manifest
       if (d.slot === 'b' && !this.manifest.slots.b.enabled) return;
+      const to = pageAddress(path, this.win.location.href);
+      if (path && !to) return; // not a page of this site
       const ev = new CustomEvent('bapp-navigate', { cancelable: true, detail: { slot: d.slot, path, source: 'wallet' } });
       this.win.dispatchEvent(ev);
-      if (!ev.defaultPrevented && path) this.win.location.assign(path);
+      if (!ev.defaultPrevented && to) this.win.location.assign(to);
       this.setActive(d.slot);
     }
   }

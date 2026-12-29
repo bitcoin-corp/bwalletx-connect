@@ -92,7 +92,7 @@ describe('a name from anywhere is only text', () => {
     for (const [k, v] of Object.entries({ state: 'signed-in', 'identity-key': '02' + 'ab'.repeat(32), paymail: NASTY, 'avatar-url': '"><script>' })) e.setAttribute(k, v);
     document.body.append(e);
     expect(e.shadowRoot!.querySelector('.name')!.textContent).toBe(NASTY);
-    expect(e.shadowRoot!.querySelector('img')!.getAttribute('src')).toBe('"><script>');
+    expect(e.shadowRoot!.querySelector('img')!.getAttribute('src')).toBe(`${location.origin}/%22%3E%3Cscript%3E`);
     only(e.shadowRoot!);
     e.button.click();
     expect(document.querySelector('[data-bwalletx-menu]')!.shadowRoot!.querySelector('.who')!.textContent).toBe(`Signed in as ${NASTY}`);
@@ -132,18 +132,20 @@ describe('disconnect()', () => {
     expect(localStorage.getItem(KEY)).toBeNull();
   });
 
-  it('nothing sends it but a press: not loading, not connecting, not clearPairing, not leaving the page', async () => {
+  it('nothing sends it but a press: not loading, not clearPairing, not leaving the page, not the button’s own disconnect()', async () => {
     const post = vi.spyOn(window, 'postMessage').mockImplementation(() => undefined);
-    const b = document.createElement('bwalletx-button') as HTMLElement & { disconnect(): void };
+    const b = document.createElement('bwalletx-button') as HTMLElement & { disconnect(o?: { wallet?: boolean }): void };
     b.setAttribute('discover-ms', '5');
     document.body.append(b);
     await api.clearPairing();
     b.remove();
     const told = () => post.mock.calls.filter(([m]) => (m as { type?: string } | null)?.type === 'bwallet:disconnect').length;
     expect(told()).toBe(0);
-    localStorage.setItem(KEY, '{}');
-    b.disconnect();
-    expect(told()).toBe(1);
-    await vi.waitFor(() => expect(localStorage.getItem(KEY)).toBeNull());
+    for (const [o, times] of [[undefined, 0], [{ wallet: false }, 0], [{ wallet: 'yes' as unknown as boolean }, 0], [{ wallet: true }, 1]] as const) {
+      localStorage.setItem(KEY, '{}');
+      b.disconnect(o);
+      expect(told()).toBe(times);
+      await vi.waitFor(() => expect(localStorage.getItem(KEY)).toBeNull());
+    }
   });
 });
