@@ -11,6 +11,7 @@ interface Site {
   disconnect?: string;
   request?: string;
   requested?: string;
+  local?: string;
 }
 const file = process.env.SITE;
 const site: Site = file ? JSON.parse(readFileSync(file, 'utf8')) : { url: '', connect: '', connected: '' };
@@ -48,6 +49,11 @@ describe.skipIf(!file)(`connecting to ${site.url}`, { timeout: 45_000 }, () => {
     await context.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t: string) => void ((window as unknown as { __copied: string }).__copied = t) } });
     });
+    // A copy that isn't published yet, shown under the site's own address (the wallet only returns to https).
+    if (site.local) {
+      const { origin } = new URL(site.url);
+      await context.route(`${origin}/**`, async (route) => route.fulfill({ response: await route.fetch({ url: route.request().url().replace(origin, site.local!) }) }));
+    }
     return context;
   };
   const open = async (url = site.url) => {

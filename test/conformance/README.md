@@ -20,6 +20,7 @@ with accounts will see a few sign-ins from new keys. Use `CHROME=/path/to/chrome
 | `disconnect` | Optional. What to click to disconnect. A browser confirm box is accepted |
 | `request` | Optional. A button that asks the wallet for something **free** (never a payment) once connected |
 | `requested` | With `request`: selector that only matches once the wallet has answered |
+| `local` | Optional. `http://localhost:3000`: test this copy under the site's own address, before it is published |
 
 A case that can't run without an optional field is reported as **skipped**, not passed.
 
