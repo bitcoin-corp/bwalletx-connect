@@ -3,7 +3,7 @@ import { PrivateKey } from '@bsv/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureConnect, _resetHostedRuntime } from '../src/runtime';
 import { chooseWallet, pairingModal } from '../src/modal';
-import { clearPairing, endResume, hasReturnFragment, pairBwalletX, resumeConnect, restorePairing, _resetResume, type PairStorage } from '../src/pair';
+import { clearPairing, endResume, hasReturnFragment, pairBwalletX, resumeConnect, restorePairing, RETURN_PREFIX, _resetResume, type PairStorage } from '../src/pair';
 import { signInAndVerify, signInWithBwalletX } from '../src/signin';
 import { createChallenge, memoryStore, verifySignIn } from '../src/server';
 import { pairingOption } from '../src/wallets';
@@ -319,6 +319,17 @@ describe('what the wallet can say, it says with Connect', () => {
       _resetResume();
       expect(await resumeConnect({ ...back(s), goBack: false })).toBeNull(); // the same return again: nothing
     }
+  });
+
+  it('the first tab is only just storing the pairing: the new one waits for that', async () => {
+    const { m, storage } = memory();
+    let stored = 0;
+    const slow: PairStorage = { ...storage, setItem: async (k, v) => { if (!m.has(k)) await wait(300); storage.setItem(k, v); stored++; } };
+    const s = samePhone({ storage: slow });
+    await until(() => s.phone?.returnTo);
+    await until(() => JSON.parse(s.returns.getItem(`${RETURN_PREFIX}${s.phone.returnTo!.match(/rid=([^&]+)/)![1]}`) as string ?? '{}').taken);
+    expect(stored).toBe(0);
+    expect((await resumeConnect({ ...back(s), goBack: false }))?.identityKey).toBe(s.root.toPublicKey().toString());
   });
 
   it('a return from another wallet than the one that is paired joins nothing', async () => {

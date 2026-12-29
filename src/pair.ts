@@ -1728,13 +1728,21 @@ async function takeReturn(opts: ResumeOptions): Promise<ResumedPairing | null | 
 /** The page to go on to: only one on this very origin. */
 const pageBack = (p: PendingReturn, href: string) => (p.page && isAllowedReturn(p.page, new URL(href || p.page).origin) ? p.page : null);
 
+/** How long the tab that finished a pairing may take to store it. */
+const JOIN_MS = 3000;
+
 /**
  * The other tab was awake and finished the pairing already, so it is stored. This tab, which the person is looking at,
  * joins it, with what the wallet put in its return. ⚠ Only from the wallet that pairing is with: the other tab had that
  * confirmed. Once.
  */
 async function joinTaken(opts: ResumeOptions, p: PendingReturn, frag: NonNullable<ReturnType<typeof parseReturnFragment>>, href: string, returns: PairStorage, storage: PairStorage, key: string): Promise<ResumedPairing | null> {
-  const stored = parseStored(await Promise.resolve(storage.getItem(key)).catch(() => null));
+  // It says "taken" just before it stores the pairing, so that may still be on its way.
+  let stored: StoredPairing | null = null;
+  for (const end = Date.now() + JOIN_MS; ; await new Promise((r) => setTimeout(r, 25))) {
+    stored = parseStored(await Promise.resolve(storage.getItem(key)).catch(() => null));
+    if (stored?.c === p.c || Date.now() > end || !(await readPending(returns, p.rid))) break;
+  }
   if (!stored || stored.c !== p.c || (frag.wk && frag.wk.toLowerCase() !== stored.k.toLowerCase())) return null;
   await dropPending(returns, p.rid);
   const { key: aes } = await deriveSession(PrivateKey.fromHex(stored.s), stored.k, stored.c);
