@@ -7,10 +7,13 @@
   look the same. A page that enforces it should set `hosted: false`: adding a script by its address needs a policy (README,
   "Page rules").
 - **`disconnect()`** for your own Disconnect button. It forgets a phone pairing and tells the bWalletX extension that this
-  site disconnected. `<bwalletx-button>` and Disconnect in the `<bwalletx-signin>` badge menu use it. Call it only when the person presses Disconnect. In a frame, the outer
-  page has to call it (README, "Disconnect").
+  site disconnected. A press on `<bwalletx-button>` and Disconnect in the `<bwalletx-signin>` badge menu use it. Call it only
+  when the person presses Disconnect. In a frame, the outer page has to call it (README, "Disconnect").
 - **`<bwalletx-button>`'s own `disconnect()` no longer tells the wallet**, unless it is given `{ wallet: true }`. It did in 0.9.10
   and before, also when a site called it because a session ran out. A press on the button tells it, as always.
+  - Sites that load the hosted script (`connect.bwalletx.com/v0.9/connect.js`) get this by itself, with nothing to update.
+  - **If your own Disconnect button calls the element's `disconnect()`, change it to `disconnect({ wallet: true })`.** Leave it
+    plain where a session ran out.
 - React: `disconnect({ wallet: true })` also tells the wallet. Plain `disconnect()` still only ends the page's session.
 - **"Other wallets" on the Connect sheet is folded until it is pressed**, as it was meant to be. Pressed again, it folds. It is
   open from the start when no bWalletX answered.

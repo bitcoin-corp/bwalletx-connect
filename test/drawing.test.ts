@@ -8,7 +8,8 @@ import { resolve } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/index';
 import { draw, h } from '../src/dom';
-import { defineBwalletxSignin, markNode, markSvg } from '../src/element';
+import { defineBwalletxSignin, markSvg } from '../src/element';
+import { markNode } from '../src/mark';
 import { chooseWallet, pairingModal, pickWallet, qrNode, qrSvg } from '../src/modal';
 import { applyManifest, defineBappShell, ICONS, type BappManifest } from '../src/shell/index';
 import { _resetBwalletxButtons, defineBwalletxButton } from '../src/wallet-button';
@@ -147,5 +148,13 @@ describe('disconnect()', () => {
       expect(told()).toBe(times);
       await vi.waitFor(() => expect(localStorage.getItem(KEY)).toBeNull());
     }
+  });
+});
+
+describe('what the package exports', () => {
+  it('@bwalletx/connect/element: the markup helper, not our own drawing helpers', async () => {
+    const names = Object.keys(await import('../src/define'));
+    expect(names).toContain('markSvg');
+    expect(names.filter((n) => /Node$|Shape$|^(h|draw|svgText|pageAddress|pictureAddress)$/.test(n))).toEqual([]);
   });
 });

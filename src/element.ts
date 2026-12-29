@@ -79,7 +79,8 @@ import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
 import { pictureAddress } from './address.js';
 import { disconnect } from './disconnect.js';
-import { draw, h, svgNode, svgText, type Shape } from './dom.js';
+import { draw, h, svgNode } from './dom.js';
+import { markNode } from './mark.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
 import { hasReturnFragment, onPageWake, resumeReturnedPairing } from './pair.js';
@@ -104,21 +105,7 @@ export function signinText(label: SigninLabel = 'signin', brand: SigninBrand = '
   return `${VERBS[label] ?? VERBS.signin} ${brand}`;
 }
 
-let uid = 0;
-/** The gold "b" (bwalletx-site/logo.svg). Ids are unique per copy so several marks can share a page. */
-function markShape(px: number): Shape {
-  const n = ++uid;
-  return ['svg', { viewBox: '23 8 74 100', width: Math.round(px * 0.74), height: px, 'aria-hidden': 'true', focusable: 'false' },
-    ['defs', {},
-      ['linearGradient', { id: `bwxg${n}`, gradientUnits: 'userSpaceOnUse', x1: 0, y1: 12, x2: 0, y2: 105 },
-        ['stop', { offset: '0', 'stop-color': '#FFE58A' }], ['stop', { offset: '.55', 'stop-color': '#FFD24D' }], ['stop', { offset: '1', 'stop-color': '#C98F00' }]],
-      ['mask', { id: `bwxh${n}` }, ['rect', { width: 140, height: 140, fill: '#fff' }], ['circle', { cx: 60, cy: 72, r: 15, fill: '#000' }]]],
-    ['g', { fill: `url(#bwxg${n})`, mask: `url(#bwxh${n})` }, ['polygon', { points: '45,12 45,76 27,76 27,30' }], ['circle', { cx: 60, cy: 72, r: 33 }]]];
-}
-/** The gold "b" as an element. */
-export const markNode = (px = 20): SVGElement => svgNode(markShape(px));
-/** The gold "b" as markup, for your own page. */
-export const markSvg = (px = 20): string => svgText(markShape(px));
+export { markSvg } from './mark.js';
 
 export const SIGNIN_CSS = `
 :host{display:inline-block;vertical-align:middle;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -458,7 +445,8 @@ function createClass(): CustomElementConstructor {
         this.#hideTip();
         const name = accountLabel(acct);
         // https or data:image/ only, else the one made from the key. An empty avatar-url means none.
-        const avatar = acct.avatarUrl === '' ? null : pictureAddress(acct.avatarUrl) ?? avatarUrlFor(acct.identityKey);
+        // Relative ones follow the page's <base>, as any picture does.
+        const avatar = acct.avatarUrl === '' ? null : pictureAddress(acct.avatarUrl, document.baseURI, location.href) ?? avatarUrlFor(acct.identityKey);
         const initial = (name.replace(/^\$/, '').charAt(0) || 'b').toUpperCase();
         // referrerpolicy before src: the picture is asked for as soon as src is set.
         const img = avatar ? h('img', { alt: '', referrerpolicy: 'no-referrer', src: avatar }) : null;

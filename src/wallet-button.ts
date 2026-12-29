@@ -27,7 +27,8 @@
 import { discoverBwalletX } from './discover.js';
 import { connectBwalletX } from './signin.js';
 import { pairingModal } from './modal.js';
-import { markNode, SIGNIN_CSS } from './element.js';
+import { SIGNIN_CSS } from './element.js';
+import { markNode } from './mark.js';
 import { draw, h } from './dom.js';
 import { disconnect } from './disconnect.js';
 import { clearPairing } from './pair.js';

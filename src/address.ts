@@ -19,10 +19,13 @@ export function pageAddress(address: unknown, base = here()): string | null {
 }
 
 const LOCAL = /^(localhost|.+\.localhost|127(\.\d+){3}|\[::1\])$/;
-/** A picture: https, or data:image/. Null for anything else, but this site's own over http while it runs on this computer. */
-export function pictureAddress(address: unknown, base = here()): string | null {
+/**
+ * A picture: https, or data:image/. Null for anything else, but this site's own over http while it runs on this computer.
+ * base: what a relative address follows, when that isn't the page's own address (`page`).
+ */
+export function pictureAddress(address: unknown, base = here(), page = base): string | null {
   const u = resolve(address, base);
   if (!u) return null;
-  const ok = u.protocol === 'https:' || /^data:image\/[a-z0-9.+-]+[;,]/i.test(u.href) || (u.protocol === 'http:' && LOCAL.test(u.hostname) && u.origin === resolve(base, base)?.origin);
+  const ok = u.protocol === 'https:' || /^data:image\/[a-z0-9.+-]+[;,]/i.test(u.href) || (u.protocol === 'http:' && LOCAL.test(u.hostname) && u.origin === resolve(page, page)?.origin);
   return ok ? u.href : null;
 }

@@ -127,6 +127,7 @@ describe('the app shell', () => {
 describe('the avatar on the sign-in button', () => {
   beforeAll(() => {
     defineBwalletxSignin();
+    defineBappShell();
   });
   const KEY = '02' + 'ab'.repeat(32);
   const src = (avatar: string | null) => {
@@ -141,5 +142,25 @@ describe('the avatar on the sign-in button', () => {
     for (const ok of ['https://pics.example/a.png', 'data:image/png;base64,iVBO']) expect(src(ok)).toBe(ok);
     for (const no of [null, 'javascript:window.__ran=1', 'java\tscript:x', 'http://pics.example/a.png', 'data:text/html,x', 'blob:https://a.example/1']) expect(src(no)).toBe(avatarUrlFor(KEY));
     expect(src('')).toBeNull();
+  });
+
+  it('a relative one follows the page’s <base>, and is checked where it ends up; manifest paths follow the page’s own address', () => {
+    const base = document.head.appendChild(document.createElement('base'));
+    try {
+      base.href = 'https://cdn.example/people/';
+      expect(document.baseURI).toBe('https://cdn.example/people/');
+      expect(src('me.png')).toBe('https://cdn.example/people/me.png');
+      expect(src('/me.png')).toBe('https://cdn.example/me.png');
+      expect(src('java\tscript:x')).toBe(avatarUrlFor(KEY));
+      const drawer = mount('bwalletx-drawer', manifest('/feed'));
+      expect(all(drawer, 'a[data-i]').map((a) => a.getAttribute('href'))).toEqual([`${HERE}/feed`, `${HERE}/feed`, `${HERE}/two`]);
+      drawer.remove();
+      base.href = 'http://pics.example/'; // http, and not this site
+      expect(src('me.png')).toBe(avatarUrlFor(KEY));
+      base.href = `${HERE}/people/`; // this site over http, on this computer
+      expect(src('me.png')).toBe(`${HERE}/people/me.png`);
+    } finally {
+      base.remove();
+    }
   });
 });

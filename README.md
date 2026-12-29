@@ -453,7 +453,13 @@ button.onclick = () => void disconnect();
 
 It forgets the stored phone pairing, as `clearPairing()` does, and posts `{ type: 'bwallet:disconnect' }` to your page, which the bWalletX extension listens for. The extension then asks before your site can read the identity key again. What else the person allowed your site stays allowed until they remove it in bWalletX. If you hold a paired wallet, `wallet.forget()` tells the phone too. End your own session yourself.
 
-`<bwalletx-button>`'s own `disconnect()` and React's work alike. The button's `disconnect()` clears the connection on the page and doesn't tell the wallet; `disconnect({ wallet: true })` does both.
+`<bwalletx-button>` has a `disconnect()` of its own. It clears the connection on the page and doesn't tell the wallet; `disconnect({ wallet: true })` does both. **If your own Disconnect button calls it, pass `{ wallet: true }`:**
+
+```js
+myButton.onclick = () => document.querySelector('bwalletx-button').disconnect({ wallet: true });
+```
+
+Up to 0.9.10 the plain call told the wallet too. Sites that load the hosted script (`connect.bwalletx.com/v0.9/connect.js`) get the new behaviour by itself, so change such a call even if you update nothing else. An older version ignores the option and tells the wallet, so it is safe to add now.
 
 In React, `disconnect()` from `useBwalletX()` ends the page's session and doesn't tell the wallet. `disconnect({ wallet: true })` does both. Use it only from a button the person pressed, never when a session expires:
 
