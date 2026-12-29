@@ -176,6 +176,15 @@ const OPEN = 1;
 const CONNECTING = 0;
 const RESEND_DEDUPE_MS = 1500;
 const REOPEN_MS = 1000;
+/** Saying goodbye to the wallet is best effort: the pairing goes after this, said or not. */
+const GOODBYE_MS = 2_000;
+const within = (ms: number, p: Promise<unknown>) => {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<void>((r) => (t = setTimeout(r, ms)))]).finally(() => clearTimeout(t));
+};
+const removed = () => new Error('This pairing was removed. Pair again.');
+const maybeSent = (why: string) =>
+  Object.assign(new Error(`${why} It may still have done this: check bWalletX before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT' });
 
 function memoryStorage(): PairStorage {
   const m = new Map<string, string>();
@@ -406,11 +415,16 @@ type Waiting = {
   sent: boolean;
 };
 
+type Answer = Extract<PairMessage, { t: 'res' }>;
+
 class Link {
   private ws: SocketLike | null = null;
   private opening: Promise<void> | null = null;
   private waiting = new Map<string, Waiting>();
   private forgotten = false;
+  /** `forget()` was called: nothing new is started. */
+  private leaving = false;
+  private bus: BroadcastChannel | null = null;
   /**
    * (0.9.2) Set when the relay answered and refused every claim we hold (REPAIR_NEEDED). Calls then fail at once, with
    * no sockets and no probe, until the stored claims change (another tab rotated or re-paired) or a socket opens.
@@ -437,6 +451,15 @@ class Link {
     this.unwake = wake(() => {
       if (this.waiting.size) this.revive();
     });
+    // Another tab of this site may use the same stored pairing: its numbers and ours are one row, or the wallet would
+    // take the lower ones for messages it had before.
+    sealer.shared = {
+      last: () => {
+        const saved = this.readStored();
+        return saved instanceof Promise ? saved.then((p) => p?.sent ?? 0) : (saved?.sent ?? 0);
+      },
+      took: () => this.persist(),
+    };
   }
 
   /** Take over a socket that is already open (the one pairing used). */
@@ -446,6 +469,7 @@ class Link {
   }
 
   private wire(ws: SocketLike) {
+    this.lastResend = 0; // counted for each socket: what couldn't go on the last one goes on this one
     ws.onmessage = inOrder((ev: { data: unknown }) => this.onFrame(String(ev.data)));
     ws.onerror = null;
     ws.onclose = () => {
@@ -471,10 +495,57 @@ class Link {
     });
   }
 
+  /** ⚠ Never a lower number than the one that is stored: another tab may have gone further. */
   private persist() {
+    const write = (saved: StoredPairing | null) => {
+      if (this.forgotten) return;
+      const { sent, lastSeen } = this.sealer.counters;
+      this.p = { ...this.p, sent: Math.max(sent, saved?.sent ?? 0), lastSeen: Math.max(lastSeen, saved?.lastSeen ?? 0) };
+      try {
+        void Promise.resolve(this.storage.setItem(this.key, JSON.stringify(this.p))).catch(() => {});
+      } catch {
+        /* full, or not allowed: this page goes on with what it has in memory */
+      }
+    };
     if (this.forgotten) return;
-    this.p = { ...this.p, ...this.sealer.counters };
-    void Promise.resolve(this.storage.setItem(this.key, JSON.stringify(this.p))).catch(() => {});
+    const saved = this.readStored();
+    if (saved instanceof Promise) void saved.then(write);
+    else write(saved);
+  }
+
+  /** An answer came. ⚠ The wallet answers whichever tab is connected, so one for another tab's call is passed on to it. */
+  private settle(msg: Answer): boolean {
+    const w = this.waiting.get(msg.id);
+    if (!w) return false;
+    clearTimeout(w.timer);
+    this.waiting.delete(msg.id);
+    if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
+    else w.resolve(msg.result);
+    return true;
+  }
+
+  private openBus(): BroadcastChannel | null {
+    if (typeof BroadcastChannel === 'undefined') return null;
+    try {
+      const bus = new BroadcastChannel(`bwalletx-pair:${this.p.c}`); // this site's own pages only
+      (bus as { unref?: () => void }).unref?.(); // Node: never what keeps a process running
+      return bus;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Heard only while a call of ours waits. */
+  private listen() {
+    if (this.bus) return;
+    this.bus = this.openBus();
+    if (this.bus) this.bus.onmessage = (ev: MessageEvent) => void this.settle(ev.data as Answer);
+  }
+
+  private unlisten() {
+    if (this.waiting.size) return;
+    this.bus?.close();
+    this.bus = null;
   }
 
   private failAll(e: Error) {
@@ -486,7 +557,7 @@ class Link {
   }
 
   private async ensure() {
-    if (this.forgotten) throw new Error('This pairing was removed. Pair again.');
+    if (this.forgotten || this.leaving) throw removed();
     if (this.ws && this.ws.readyState === OPEN) return;
     if (this.ended) {
       const saved = await this.readStored();
@@ -532,8 +603,10 @@ class Link {
   private async reopen() {
     // Another tab of this origin may have rotated the site claim (or learned wv) since we loaded: start from the stored
     // claims, so we neither present a stale claim nor write one back over the new one.
-    this.adoptClaims(await this.readStored());
-    if (this.forgotten) throw new Error('This pairing was removed. Pair again.');
+    const saved = await this.readStored();
+    this.adoptClaims(saved);
+    if (saved) this.sealer.restore(saved);
+    if (this.forgotten) throw removed();
     // Pairings stored before site claims get one now; the relay binds it on this connect.
     if (!this.p.sc) {
       this.p = { ...this.p, sc: newClaim() };
@@ -552,13 +625,13 @@ class Link {
     const tried = new Set<string>();
     let othersInFlight = false;
     const attempt = async (claim: string, withWc?: string) => {
-      if (this.forgotten) throw new Error('This pairing was removed. Pair again.');
+      if (this.forgotten) throw removed();
       tried.add(claim);
       try {
         await this.openSite(claim, withWc, () => this.useClaim(claim));
         return true;
       } catch {
-        if (this.forgotten) throw new Error('This pairing was removed. Pair again.');
+        if (this.forgotten) throw removed();
         return false;
       }
     };
@@ -706,12 +779,10 @@ class Link {
     if (!msg) return;
     this.persist();
     if (msg.t === 'res') {
-      const w = this.waiting.get(msg.id);
-      if (!w) return;
-      clearTimeout(w.timer);
-      this.waiting.delete(msg.id);
-      if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
-      else w.resolve(msg.result);
+      if (this.settle(msg)) return;
+      const bus = this.openBus();
+      bus?.postMessage(msg);
+      bus?.close();
     } else if (msg.t === 'ready') {
       // Said at pairing and again whenever either side rejoins: ask again for anything unanswered, with the SAME ids
       // (bWalletX answers a repeated id from its stored answer; it never runs a request twice).
@@ -738,47 +809,60 @@ class Link {
       // re-sent: bWalletX's record of answered ids is in memory, so after iOS kills it a re-sent createAction would
       // show a second payment sheet. It keeps waiting for its own answer, and times out as "maybe sent".
       if (w.sent && !safeToResend(w.action, w.params)) continue;
-      const ws = this.ws;
-      if (!ws || ws.readyState !== OPEN) return;
-      ws.send(JSON.stringify(await this.sealer.seal({ t: 'req', id, action: w.action, params: w.params })));
-      w.sent = true;
-      this.persist();
+      if (this.ws?.readyState !== OPEN) return;
+      await this.post(id, w, w.sent).catch(() => {}); // it keeps waiting, and the next one still goes
     }
   }
 
+  /**
+   * Send one request, in its turn. Everything is asked again when its turn has come: by then the call may have been
+   * answered or given up (it was told that nothing was sent), or `resend` may have sent it already.
+   */
+  private post(id: string, w: Waiting, again = false): Promise<void> {
+    return this.sealer.send({ t: 'req', id, action: w.action, params: w.params }, (frame) => {
+      if (this.waiting.get(id) !== w || (w.sent && !again)) return;
+      const ws = this.ws;
+      if (!ws || ws.readyState !== OPEN) throw new Error('Not connected to the bWalletX pairing service');
+      ws.send(JSON.stringify(frame));
+      w.sent = true;
+    });
+  }
+
   async call(action: string, params: unknown): Promise<unknown> {
+    try {
+      JSON.stringify(params);
+    } catch {
+      throw Object.assign(new Error('These parameters can’t be sent to bWalletX: they can’t be turned into text.'), { code: 'BAD_PARAMS' });
+    }
     const id = `${action}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         const w = this.waiting.get(id);
         if (!w || !this.waiting.delete(id)) return;
         if (!w.sent || safeToResend(action, params)) reject(Object.assign(new Error('No answer from bWalletX. Open it, unlocked, and approve.'), { code: 'NO_ANSWER' }));
-        else
-          reject(
-            Object.assign(new Error('No answer from bWalletX. It may still have done this: check bWalletX before you try again.'), {
-              code: 'NO_ANSWER_MAYBE_SENT',
-            }),
-          );
+        else reject(maybeSent('No answer from bWalletX.'));
       }, this.timeoutMs);
       this.waiting.set(id, { resolve, reject, timer, action, params, sent: false });
     });
+    this.listen();
+    const heard = () => this.unlisten();
+    result.then(heard, heard); // and it can end while this is still waiting to send; the caller hears it from the return below
     try {
       await this.ensure();
-      const frame = JSON.stringify(await this.sealer.seal({ t: 'req', id, action, params } satisfies PairMessage));
-      this.ws!.send(frame);
       const w = this.waiting.get(id);
-      if (w) w.sent = true;
-      this.persist();
+      if (w) await Promise.race([this.post(id, w), result]); // given up while it waited its turn: say so at once
     } catch (e) {
+      if (!this.waiting.has(id)) return result; // it has its answer already
       // Couldn't send now (the tab is going to sleep, or the relay is unreachable this second): the call waits, and
       // goes out when the socket is back and the wallet says ready. A removed pairing fails at once.
-      if (this.forgotten) {
+      if (this.forgotten || this.leaving) {
         const w = this.waiting.get(id);
         if (w) {
           clearTimeout(w.timer);
           this.waiting.delete(id);
+          this.unlisten();
         }
-        throw e;
+        throw removed();
       }
       // (0.9.2) REPAIR_NEEDED: this call fails now (it was failed already if it was the one that found out).
       if (this.ended && e === this.ended.err) {
@@ -812,14 +896,23 @@ class Link {
 
   async forget() {
     if (this.forgotten) return;
+    this.leaving = true;
     try {
       if (this.ws && this.ws.readyState === OPEN) {
-        this.ws.send(JSON.stringify(await this.sealer.seal({ t: 'close', reason: 'site unpaired' })));
+        // After what is already on its way.
+        await within(GOODBYE_MS, this.sealer.send({ t: 'close', reason: 'site unpaired' }, (f) => this.ws?.send(JSON.stringify(f))));
       }
     } catch {
       /* best effort */
     }
+    if (this.forgotten) return;
     this.drop();
+    // No answer can come any more.
+    for (const [id, w] of [...this.waiting]) {
+      clearTimeout(w.timer);
+      this.waiting.delete(id);
+      w.reject(w.sent && !safeToResend(w.action, w.params) ? maybeSent('This pairing was removed before bWalletX answered.') : removed());
+    }
   }
 
   wallet(signedIn?: FoldedSignIn): PairedWallet {
@@ -932,9 +1025,7 @@ export function pairBwalletX(opts: PairingOptions): Promise<PairedWallet> {
       // Tell the wallet, so its Connect card doesn't stay up after the user closed ours (best effort).
       const s = ws;
       if (!s || !sealer || s.readyState !== OPEN || settled) return fail(new Error('cancelled'));
-      void sealer
-        .seal({ t: 'close', reason: 'site cancelled' })
-        .then((f) => s.send(JSON.stringify(f)))
+      void within(GOODBYE_MS, sealer.send({ t: 'close', reason: 'site cancelled' }, (f) => s.send(JSON.stringify(f))))
         .catch(() => undefined)
         .finally(() => fail(new Error('cancelled')));
     });

@@ -273,9 +273,7 @@ describe('wallet claim v2: v1 pairings reconnect without the QR digest', () => {
     // The relay now refuses the old claim. Tab B reconnects with the rotated one, first time, and writes nothing stale.
     refuseOld = true;
     const before = relay.urls.length;
-    // (Unanswered: two live tabs share one pairing's frame counters, so the phone drops tab B's frames as replays. That
-    // is older than 0.9.2 and is why other tabs need a reload; what matters here is the claim it presents and keeps.)
-    await expect(tabB!.getPublicKey({ identityKey: true })).rejects.toMatchObject({ code: 'NO_ANSWER' });
+    await expect(tabB!.getPublicKey({ identityKey: true })).resolves.toBeTruthy();
     expect(siteUrlsOn(relay, c, before).map((q) => q.get('claim'))).toEqual([rotated]);
     expect(stored(storage).sc).toBe(rotated);
     expect(stored(storage).sn).toBeUndefined();
