@@ -2,7 +2,8 @@ import { PrivateKey } from '@bsv/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pairBwalletX, restorePairing, type PairStorage } from '../src/pair';
 import { SEAL_LIMIT, Sealer, deriveSession, isSealed, newChannel, type PairMessage, type SealedFrame } from '../src/protocol';
-import { pay } from '../src/pay';
+import { pay, type PaymentError } from '../src/pay';
+import { WALLET_FAILURES } from './wallet-errors';
 import { FakeRelay } from './fake-relay';
 import { fakePhone, type FakePhoneOptions } from './phone';
 
@@ -347,9 +348,11 @@ it('an error whose code says whether a payment was sent carries that, and pay() 
     await vi.waitFor(() => expect(phone.ids.length).toBeGreaterThan(n));
     phone.ws!.send(JSON.stringify(await phone.sealer!.seal({ t: 'res', id: phone.ids.at(-1)!, error: { code, message } })));
   };
-  for (const code of ['ERR_UNCERTAIN_DELIVERY', 'ERR_SEND_QUEUED', 'ERR_REPEAT_PAYMENT', 'WERR_STORAGE_MAYBE_SENT']) {
+  for (const code of ['ERR_UNCERTAIN_DELIVERY', 'ERR_SEND_QUEUED', 'ERR_REPEAT_PAYMENT', 'WERR_STORAGE_MAYBE_SENT', 'ERR_WALLET_UNREACHABLE', 'ERR_WALLET_UNAVAILABLE']) {
     void answer(code, 'Broadcast rejected: timeout');
     await expect(wallet.createAction({ description: 'x' })).rejects.toMatchObject({ code, maybeSent: true });
+    void answer(code, 'Broadcast rejected: timeout');
+    await expect(wallet.signAction({ reference: 'AAAA', spends: {} })).rejects.toMatchObject({ code, maybeSent: true });
     void answer(code, 'The user aborted a request.');
     await expect(pay(wallet, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })).rejects.toMatchObject({ code: 'WALLET_ERROR', maybeSent: true });
   }
@@ -361,6 +364,20 @@ it('an error whose code says whether a payment was sent carries that, and pay() 
   expect(await wallet.createAction({ description: 'x' }).catch((e: object) => e)).not.toHaveProperty('maybeSent');
   void answer('ERR_PERMISSION_DENIED', 'x');
   expect(await wallet.getPublicKey({ identityKey: true }).catch((e: object) => e)).not.toHaveProperty('maybeSent');
+});
+
+it('a paired wallet: what each of its errors means for a payment, and it is asked only once', async () => {
+  const { phone, wallet } = await paired({ slowActions: true, slow: ['getPublicKey'] }, 60_000);
+  for (const [name, error, code, maybeSent] of WALLET_FAILURES) {
+    const n = phone.ids.length;
+    const paying = pay(wallet, { to: PrivateKey.fromRandom().toAddress(), sats: 1 }).catch((e: PaymentError) => e);
+    await vi.waitFor(() => expect(phone.ids.length).toBe(n + 1));
+    phone.ws!.send(JSON.stringify(await phone.sealer!.seal({ t: 'res', id: phone.ids.at(-1)!, error })));
+    const e = (await paying) as PaymentError;
+    expect([name, e.code, e.maybeSent]).toEqual([name, code, maybeSent]);
+    expect(e.cause).toMatchObject(error);
+    expect(phone.ids.length).toBe(n + 1);
+  }
 });
 
 it('a storage that is full does not lose an answer', async () => {

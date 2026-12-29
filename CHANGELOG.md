@@ -4,15 +4,22 @@
 
 - **A payment whose sending is unclear is no longer reported as declined.** `pay`, `tip` and `buyToken` read
   the wallet's code before its words:
-  - `ERR_UNCERTAIN_DELIVERY`, `ERR_SEND_QUEUED`, `ERR_REPEAT_PAYMENT` and `WERR_STORAGE_MAYBE_SENT` always give
-    `maybeSent: true`.
+  - An error with `class: 'uncertain-delivery'` always gives `maybeSent: true`, whatever its code. No other class decides
+    anything.
+  - `ERR_UNCERTAIN_DELIVERY`, `ERR_SEND_QUEUED`, `ERR_REPEAT_PAYMENT`, `WERR_STORAGE_MAYBE_SENT` and
+    `ERR_WALLET_UNREACHABLE` always give `maybeSent: true`. So does `ERR_WALLET_UNAVAILABLE`, except with the exact
+    sentence for a closed unlock window, which is a No.
   - `WALLET_REJECTED` comes from `ERR_PERMISSION_DENIED` or `4001`. The words count only when the wallet sends no code, and
     only when they are exactly a sentence bWalletX refuses with.
-  - `ERR_WALLET_LOCKED`, `WERR_LOCAL_STORE_NEEDED`, `WERR_NOT_ACTIVE` and `WERR_SPENT_ELSEWHERE` stop before anything is
-    signed: `WALLET_ERROR` with the wallet's own message and `maybeSent: false`.
+  - `ERR_WALLET_LOCKED`, `ERR_LEFT_UNTICKED`, `ERR_SITE_BLOCKED`, `ERR_SPEND_NOT_COVERED`, `ERR_PROMPT_EXPIRED`,
+    `WERR_LOCAL_STORE_NEEDED`, `WERR_NOT_ACTIVE` and `WERR_SPENT_ELSEWHERE` stop before anything is signed:
+    `WALLET_ERROR` with the wallet's own message and `maybeSent: false`.
   - Anything else gives `maybeSent: true`.
   - "Not enough funds" is read in the same order.
 - A paired wallet's own `createAction` and `signAction` carry `maybeSent` when the wallet's code says it.
+- **In the bWalletX app's own frame, errors keep the wallet's code and words.** They arrived as "Wallet operation failed"
+  with code 1, so a No looked like a payment that may have been sent.
+- A paired wallet's errors carry the wallet's `class`.
 - `isUserRejection`, `signInErrorText` and `requestAccess` read a refusal in the same way.
 
 ## 0.9.9 (29 Dec 2026)

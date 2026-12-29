@@ -520,7 +520,7 @@ class Link {
     if (!w) return false;
     clearTimeout(w.timer);
     this.waiting.delete(msg.id);
-    if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code, ...(/^(create|sign)Action$/.test(w.action) && saysSent(msg.error) !== undefined && { maybeSent: saysSent(msg.error) }) }));
+    if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code, ...(typeof msg.error.class === 'string' && { class: msg.error.class }), ...(/^(create|sign)Action$/.test(w.action) && saysSent(msg.error) !== undefined && { maybeSent: saysSent(msg.error) }) }));
     else w.resolve(msg.result);
     return true;
   }
