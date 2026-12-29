@@ -1,6 +1,7 @@
 import { PrivateKey, Utils, type WalletInterface } from '@bsv/sdk';
 import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
+import { saysSent } from './refusal.js';
 import {
   DEFAULT_RELAY,
   LOGIN_EXPIRY_RE,
@@ -184,7 +185,7 @@ const within = (ms: number, p: Promise<unknown>) => {
 };
 const removed = () => new Error('This pairing was removed. Pair again.');
 const maybeSent = (why: string) =>
-  Object.assign(new Error(`${why} It may still have done this: check bWalletX before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT' });
+  Object.assign(new Error(`${why} It may still have done this: check bWalletX before you try again.`), { code: 'NO_ANSWER_MAYBE_SENT', maybeSent: true });
 
 function memoryStorage(): PairStorage {
   const m = new Map<string, string>();
@@ -519,7 +520,7 @@ class Link {
     if (!w) return false;
     clearTimeout(w.timer);
     this.waiting.delete(msg.id);
-    if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
+    if (msg.error) w.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code, ...(typeof msg.error.class === 'string' && { class: msg.error.class }), ...(/^(create|sign)Action$/.test(w.action) && saysSent(msg.error) !== undefined && { maybeSent: saysSent(msg.error) }) }));
     else w.resolve(msg.result);
     return true;
   }

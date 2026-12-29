@@ -74,7 +74,7 @@ export type ReadyLogin = { k: string; sig: string };
 /** Plaintext messages inside encrypted frames. */
 export type PairMessage =
   | { t: 'req'; id: string; action: string; params: unknown }
-  | { t: 'res'; id: string; result?: unknown; error?: { code: string; message: string } }
+  | { t: 'res'; id: string; result?: unknown; error?: { code: string; message: string; class?: string } }
   | { t: 'ready'; wcv?: 2; nc?: string; login?: ReadyLogin; ls?: 1 }
   | { t: 'ping' }
   | { t: 'close'; reason: string };
