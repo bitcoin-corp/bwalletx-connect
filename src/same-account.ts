@@ -4,7 +4,7 @@
  */
 import type { WalletInterface } from '@bsv/sdk';
 import { ANOTHER_WALLET } from './codes.js';
-import { saysSent } from './refusal.js';
+import { declined, saysSent } from './refusal.js';
 import type { Brc100Wallet } from './wallet-like.js';
 
 /** The BRC-100 calls that make or finish a payment. */
@@ -101,7 +101,9 @@ async function askOnce(ask: () => Promise<{ publicKey: string }>, expected: stri
     if (!open) throw new Error('it gave no identity key');
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    throw stopped(`Your wallet didn’t confirm which account is open, so nothing was sent: ${why}`, codeOf(e) ?? 'ACCOUNT_NOT_CONFIRMED', e);
+    // Only the question failed. ⚠ Not with a code that says of a payment that it may have been sent.
+    const code = declined(e) ? 'ERR_PERMISSION_DENIED' : saysSent(e) ? undefined : codeOf(e);
+    throw stopped(`Your wallet didn’t confirm which account is open, so nothing was sent: ${why}`, code ?? 'ACCOUNT_NOT_CONFIRMED', e);
   } finally {
     clearTimeout(timer);
   }

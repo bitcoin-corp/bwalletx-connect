@@ -1,4 +1,5 @@
-import { WalletClient, XDM, type WalletInterface } from '@bsv/sdk';
+import { WalletClient, type WalletInterface } from '@bsv/sdk';
+import { FrameWallet } from './frame-wallet.js';
 
 /** Ids bWalletX announces in BRC-100 wallet discovery. */
 export const RDNS_EXTENSION = 'com.bwalletx.extension';
@@ -132,7 +133,7 @@ export const XDM_RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
  * The parent frame's wallet over BRC-100 XDM, or null when the parent is not bWalletX (BWALLETX_PARENT_ORIGINS) or
  * does not answer within `ms`. Messages go to that exact origin and only its answers are taken.
  *
- * The wallet is connect's own @bsv/sdk 4.x WalletClient over a 4.x XDM substrate (connect's dependency, ^4.0.1),
+ * The wallet is connect's own @bsv/sdk 4.x WalletClient over FrameWallet, the SDK's XDM with the wallet's own error codes kept (connect's dependency, ^4.0.1),
  * whatever @bsv/sdk version the app uses: every argument is validated before it is sent, every answer is validated
  * (and, for createAction/signAction, checked against the request) before it is returned, only a trusted message from
  * window.parent at exactly `origin` with the call's own id is taken as the answer, and each call times out after
@@ -142,7 +143,7 @@ export async function probeXdm(ms = 1200, allowed: readonly string[] = BWALLETX_
   const origin = parentOrigin();
   if (!origin || !allowed.includes(origin)) return null;
   try {
-    const w = new WalletClient(new XDM(origin, XDM_RESPONSE_TIMEOUT_MS) as unknown as WalletInterface);
+    const w = new WalletClient(new FrameWallet(origin, XDM_RESPONSE_TIMEOUT_MS) as unknown as WalletInterface);
     const ok = await Promise.race([
       w.isAuthenticated({}).then(
         () => true,

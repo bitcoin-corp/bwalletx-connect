@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson } from '../src/access';
 import { proveHoldings, requestAccess } from '../src/access-client';
 import { createAccessChallenge, verifyAccess } from '../src/access-server';
+import { FrameWallet } from '../src/frame-wallet';
 import { discoverBwalletX, XDM_RESPONSE_TIMEOUT_MS } from '../src/discover';
 import { pay, tip } from '../src/pay';
 import { createChallenge, memoryStore, verifySignIn } from '../src/server';
@@ -286,14 +287,14 @@ describe('in the bWalletX frame, the wallet is connect’s own @bsv/sdk WalletCl
   }
   const authOnly = (call: string) => (call === 'isAuthenticated' ? { authenticated: true } : undefined);
 
-  it('is connect’s WalletClient over connect’s XDM with a response timeout, never a host class', async () => {
+  it('is connect’s WalletClient over connect’s own transport with a response timeout, never a host class', async () => {
     parentFrame(authOnly);
     const found = await discoverBwalletX(50);
     expect(found?.method).toBe('in-app');
     expect(found!.wallet).toBeInstanceOf(Own.WalletClient);
     for (const S of [V1, V2, V4]) expect(found!.wallet).not.toBeInstanceOf(S.WalletClient);
     const substrate = (found!.wallet as unknown as { substrate: unknown }).substrate;
-    expect(substrate).toBeInstanceOf(Own.XDM);
+    expect(substrate).toBeInstanceOf(FrameWallet);
     expect((substrate as { responseTimeout?: number }).responseTimeout).toBe(XDM_RESPONSE_TIMEOUT_MS);
   });
 

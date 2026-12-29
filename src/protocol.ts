@@ -79,7 +79,7 @@ export type PairMessage =
    * other action: a wallet that doesn't know it would pay from whichever account is open. It refuses these two names.
    */
   | { t: 'req'; id: string; action: string; params: unknown; forAccount?: string; until?: number }
-  | { t: 'res'; id: string; result?: unknown; error?: { code: string; message: string } }
+  | { t: 'res'; id: string; result?: unknown; error?: { code: string; message: string; class?: string } }
   /** `forAccount: 1`: this wallet refuses a request that is for another account than the one that is open. */
   | { t: 'ready'; wcv?: 2; nc?: string; login?: ReadyLogin; ls?: 1; forAccount?: 1 }
   | { t: 'ping' }

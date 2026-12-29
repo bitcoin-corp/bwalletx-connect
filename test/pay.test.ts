@@ -1,4 +1,5 @@
 import { P2PKH, PrivateKey, ProtoWallet, PublicKey, type WalletInterface } from '@bsv/sdk';
+import { WALLET_FAILURES } from './wallet-errors';
 import { describe, expect, it, vi } from 'vitest';
 import { toAccessError } from '../src/access-client';
 import { isUserRejection } from '../src/account';
@@ -114,6 +115,10 @@ describe('pay', () => {
       const w = fakeWallet(vi.fn(async () => Promise.reject(coded('Your wallet is locked.', 'ERR_WALLET_LOCKED'))));
       await expect(pay(w, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })).rejects.toThrow('Your wallet is locked.');
       for (const words of WORDS) expect(await fails(coded(words, 'WERR_INSUFFICIENT_FUNDS'))).toEqual(['INSUFFICIENT_FUNDS', false]);
+    });
+
+    it.each(WALLET_FAILURES)('a wallet in this browser: %s', async (_name, { message, ...more }, code, maybeSent) => {
+      expect(await fails(Object.assign(new Error(message), more))).toEqual([code, maybeSent]);
     });
 
     it('no code: only the sentences that wallets refuse with', async () => {

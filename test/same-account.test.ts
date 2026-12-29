@@ -163,6 +163,18 @@ describe('a wallet in this browser', () => {
     expect(await errorOf(pay(w.wallet, { to, sats: 5 }))).toMatchObject({ code: 'ANOTHER_WALLET' });
   });
 
+  it('the question fails with a code that would leave a payment unclear: no payment was asked for, so nothing was sent', async () => {
+    const w = await connected();
+    const fails = async (code: string, message: string) => {
+      w.identity.mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+      const e = await errorOf(pay(w.wallet, { to, sats: 5 }));
+      expect(w.createAction).not.toHaveBeenCalled();
+      return e;
+    };
+    for (const code of ['ERR_WALLET_UNAVAILABLE', 'ERR_WALLET_UNREACHABLE', 'ERR_UNCERTAIN_DELIVERY']) expect(await fails(code, 'x')).toMatchObject({ code: 'WALLET_ERROR', maybeSent: false });
+    for (const code of ['ERR_WALLET_UNAVAILABLE', 'ERR_PERMISSION_DENIED']) expect(await fails(code, 'User dismissed the unlock request')).toMatchObject({ code: 'WALLET_REJECTED', maybeSent: false });
+  });
+
   it('a slow answer: asked again before it pays, and not for ever', async () => {
     const w = await connected();
     vi.useFakeTimers();

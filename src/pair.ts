@@ -865,11 +865,11 @@ class Link {
     this.waiting.delete(msg.id);
     this.tries = 0;
     if (msg.error) {
-      const { code, message } = msg.error;
+      const { code, message, class: kind } = msg.error;
       // ⚠ ANOTHER_WALLET here is about the account that is open. The pairing is as good as before.
-      const sent = isSpend(w.action) ? (REFUSED.has(code) ? false : saysSent(msg.error)) : undefined;
-      if (w.forAccount && code === UNSUPPORTED) w.reject(new Unknown());
-      else w.reject(Object.assign(new Error(message), { code, ...(sent !== undefined && { maybeSent: sent }) }));
+      const sent = isSpend(w.action) ? (saysSent(msg.error) ?? (REFUSED.has(code) ? false : undefined)) : undefined;
+      if (w.forAccount && code === UNSUPPORTED && !sent) w.reject(new Unknown());
+      else w.reject(Object.assign(new Error(message), { code, ...(typeof kind === 'string' && { class: kind }), ...(sent !== undefined && { maybeSent: sent }) }));
     } else {
       const asked = w.params as { identityKey?: unknown } | null;
       // ⚠ Only while nobody is known. After that only a sign-in that was checked, or connecting again, changes who it is:
