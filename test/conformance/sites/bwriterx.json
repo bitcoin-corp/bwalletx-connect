@@ -1,0 +1,6 @@
+{
+  "url": "https://app.bwriterx.com/",
+  "connect": "#bwUser:has-text('Connect')",
+  "connected": "#bwUser:has-text('bWalletX 0')",
+  "disconnect": "#bwUser"
+}
