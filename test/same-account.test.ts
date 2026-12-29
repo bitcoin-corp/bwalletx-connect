@@ -3,7 +3,7 @@ import { P2PKH, PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buyToken, pay, tip, PaymentError, type PayRequest } from '../src/pay';
 import { ACCOUNT_ANSWER_MS, askAccount, ASK_TIMES, CONFIRMED_MS, confirmAccount, confirmed, connectedAs, guarded } from '../src/same-account';
-import { clearPairing, endResume, provedIdentity } from '../src/pair';
+import { clearPairing, endResume, provedIdentity, restorePairing, type PairStorage } from '../src/pair';
 import { connectBwalletX, signInAndVerify, signInWithBwalletX } from '../src/signin';
 import { brc100Option } from '../src/wallets';
 import { memory, pairedHere, relayHere, until, wait } from './real-relay';
@@ -414,6 +414,98 @@ describe('a paired wallet', () => {
       go!();
       expect(await e).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
       expect(p.phone.requests).toEqual(['getPublicKey']);
+    });
+
+    describe('with a storage that takes its time', () => {
+      const KEY = 'bwalletx.connect.pairing.v1';
+      /** Reads give what was there when they began (`early`) or when they end; each read and write takes the next of these. */
+      const slowly = (m: Map<string, string>, reads: number[], writes: number[], early: boolean) => {
+        let [r, w, busy] = [0, 0, 0];
+        const take = async (ms: number) => { busy++; await wait(ms); busy--; };
+        const storage: PairStorage = {
+          getItem: async (k) => {
+            const was = m.get(k) ?? null;
+            await take(reads[r++ % reads.length]!);
+            return early ? was : (m.get(k) ?? null);
+          },
+          setItem: async (k, v) => { await take(writes[w++ % writes.length]!); m.set(k, v); },
+          removeItem: async (k) => void m.delete(k),
+        };
+        return { storage, idle: async () => { for (let quiet = 0; quiet < 5; quiet = busy ? 0 : quiet + 1) await wait(10); } };
+      };
+      const times: [string, number[], number[]][] = [
+        ['slow reads', [80], [0]],
+        ['slow writes', [0], [80]],
+        ['reads that overtake each other', [90, 5, 40], [10]],
+        ['writes that overtake each other', [5], [90, 5, 40]],
+        ['both', [60, 0, 90, 10], [70, 0, 20]],
+      ];
+      for (const early of [true, false])
+        for (const [what, reads, writes] of times)
+          it(`${what}, ${early ? 'as it was' : 'as it is'}: a wallet that comes back without it is asked first`, async () => {
+            const wallet = { forAccount: true };
+            const mem = memory();
+            const slow = slowly(mem.m, reads, writes, early);
+            const p = await pairedHere(relay, { root: first, forAccount: () => wallet.forAccount }, { storage: slow.storage }, mem);
+            wallets.push(p.A);
+            await p.A.getPublicKey({ identityKey: true });
+            await slow.idle();
+            expect(mem.stored()).toMatchObject({ fa: 1 });
+            await p.A.createAction(x());
+            p.phone.requests.length = p.phone.spends.length = 0;
+            wallet.forAccount = false;
+            p.phone.open(second);
+            await p.phone.ready();
+            await p.phone.ws!.send(JSON.stringify(await p.phone.sealer!.seal({ t: 'ping' }))); // another frame, so another write
+            for (const ms of [15, 30, 60]) {
+              await wait(ms);
+              expect(await errorOf(p.A.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+            }
+            expect(p.phone.spends).toEqual([]);
+            expect(new Set(p.phone.requests)).toEqual(new Set(['getPublicKey']));
+            // What is left in the storage says the same, for the next page.
+            await slow.idle();
+            expect(mem.stored()).not.toHaveProperty('fa');
+            p.A.close();
+            const next = (await restorePairing({ storage: slow.storage, socket: relay.siteSocket }))!;
+            wallets.push(next);
+            expect(await errorOf(next.createAction(x()))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+          });
+
+      it('the write from just before that ready would land last: the storage still ends without it', async () => {
+        const wallet = { forAccount: true };
+        const mem = memory();
+        const writes = [0];
+        const slow = slowly(mem.m, [0], writes, true);
+        const p = await pairedHere(relay, { root: first, forAccount: () => wallet.forAccount }, { storage: slow.storage }, mem);
+        wallets.push(p.A);
+        await slow.idle();
+        const began: string[] = [];
+        const set = slow.storage.setItem;
+        slow.storage.setItem = (k, v) => { writes[0] = began.push(v) === 1 ? 100 : 0; return set(k, v); };
+        // One that is on its way when the ready comes, and nothing after it.
+        await p.phone.ws!.send(JSON.stringify(await p.phone.sealer!.seal({ t: 'ping' })));
+        await until(() => began.length === 1);
+        wallet.forAccount = false;
+        await p.phone.ready();
+        await wait(200);
+        await slow.idle();
+        expect(began[0]).toContain('"fa":1');
+        expect(mem.stored()).not.toHaveProperty('fa');
+      });
+
+      it('a later ready that another tab heard and stored is taken; an earlier one isn’t', async () => {
+        const wallet = { forAccount: false };
+        const p = await pairedLive(wallet);
+        const { fh } = p.stored() as unknown as { fh: number };
+        const store = (more: object) => p.m.set(KEY, JSON.stringify({ ...p.stored(), fa: 1, ...more }));
+        for (const [when, first_] of [[fh - 1, 'getPublicKey'], [fh, 'getPublicKey'], [undefined, 'getPublicKey'], [fh + 1, 'createAction']] as const) {
+          store({ fh: when });
+          p.phone.requests.length = 0;
+          await p.A.createAction(x());
+          expect([when, p.phone.requests[0]]).toEqual([when, first_]);
+        }
+      });
     });
 
     it('…and the tab that sends knows it before the tab that asks does', async () => {

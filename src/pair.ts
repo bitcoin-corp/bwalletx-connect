@@ -175,6 +175,8 @@ interface StoredPairing {
    * account is open, so this goes again with the first `ready` that doesn't say it.
    */
   fa?: 1;
+  /** When that `ready` was heard (ms): a later one counts, whichever tab stores first. */
+  fh?: number;
   /** Whose wallet it is (the identity key), once that is known: it proved it, or answered it over this pairing. */
   id?: string;
 }
@@ -480,7 +482,8 @@ function parseStored(raw: string | null): StoredPairing | null {
     // Review of #24 (finding 4): an unknown wallet claim version is ignored (treated as v1), not a reason to drop the
     // pairing; so is a malformed pending claim.
     if (p.wv !== undefined && p.wv !== 2) delete p.wv;
-    if (p.fa !== undefined && p.fa !== 1) delete p.fa;
+    if (p.fh !== undefined && !n(p.fh)) delete p.fh;
+    if (p.fa !== undefined && (p.fa !== 1 || !p.fh)) delete p.fa;
     if (p.sn !== undefined && (typeof p.sn !== 'string' || !CLAIM_RE.test(p.sn))) delete p.sn;
     if (p.sa !== undefined && !n(p.sa)) delete p.sa;
     if (p.sd !== undefined && p.sd !== 'app' && p.sd !== 'web') delete p.sd;
@@ -505,7 +508,7 @@ async function readySaysV2(msg: PairMessage, mine: PrivateKey, walletKey: string
 }
 
 /** Only ever asked of a SEALED ready. */
-const checksAccount = (msg: Extract<PairMessage, { t: 'ready' }>) => ({ fa: msg.forAccount === 1 ? (1 as const) : undefined });
+const checksAccount = (msg: Extract<PairMessage, { t: 'ready' }>, before = 0) => ({ fa: msg.forAccount === 1 ? (1 as const) : undefined, fh: Math.max(Date.now(), before + 1) });
 
 /** The folded sign-in in a ready, checked against the nonce this page asked for. */
 function foldedFrom(login: ReadyLogin | undefined, nonce: string | undefined): FoldedSignIn | undefined {
@@ -814,12 +817,14 @@ class Link {
       if (this.forgotten) return;
       const { sent, lastSeen } = this.sealer.counters;
       this.takeFlag(saved);
-      if (saved) this.heard = false;
       this.p = { ...this.p, sent: Math.max(sent, saved?.sent ?? 0), lastSeen: Math.max(lastSeen, saved?.lastSeen ?? 0), ...((this.p.id ?? saved?.id) && { id: this.p.id ?? saved?.id }) };
       // It was stored before this existed. So another one is there now, or it was removed (signed out): neither is undone.
       if (!saved) return;
+      const { fh } = this.p;
       try {
-        void Promise.resolve(this.storage.setItem(this.key, JSON.stringify(this.p))).catch(() => {});
+        // ⚠ A storage that takes its time: a `ready` heard since may be stored already, and this put the one before it back.
+        const stored = () => (this.p.fh !== fh ? this.persist() : undefined);
+        void Promise.resolve(this.storage.setItem(this.key, JSON.stringify(this.p))).then(stored).catch(() => {});
       } catch {
         /* full, or not allowed: this page goes on with what it has in memory */
       }
@@ -895,19 +900,17 @@ class Link {
   private usedHere() {
     if (this.handle && onePage.uses.wallet === this.handle) onePage.uses = { channel: this.p.c, wallet: this.handle, id: this.p.id, at: this.p.pairedAt };
   }
-  /** This tab heard the last `ready`, and it isn't stored yet. */
-  private heard = false;
-  /** What a sealed `ready` says about that. */
+  /** What a sealed `ready` says about whether the wallet checks the account. */
   hears(msg: Extract<PairMessage, { t: 'ready' }>) {
-    const { fa } = checksAccount(msg);
-    if (this.p.fa === fa) return;
-    this.p = { ...this.p, fa };
-    this.heard = true;
+    this.p = { ...this.p, ...checksAccount(msg, this.p.fh) };
     this.persist();
   }
-  /** Whether the wallet checks the account. The tab that is connected hears it, and stores it for the others. */
+  /** The same, from the storage. ⚠ Only from a `ready` after the one this tab knows; when that can't be told, it doesn't. */
   private takeFlag(saved: StoredPairing | null) {
-    if (saved && !this.heard) this.p = { ...this.p, fa: saved.fa };
+    if (!saved) return;
+    const [theirs, mine] = [saved.fh ?? 0, this.p.fh ?? 0];
+    if (theirs > mine) this.p = { ...this.p, fa: saved.fa, fh: saved.fh };
+    else if (theirs === mine && saved.fa !== this.p.fa) this.p = { ...this.p, fa: undefined };
   }
   private handle: PairedWallet | null = null;
   /** Another account was open when it was last asked: what came with Connect isn't what the wallet would say now. */
@@ -1973,7 +1976,8 @@ async function joinTaken(opts: ResumeOptions, p: PendingReturn, frag: NonNullabl
     openPrompt: opts.openPrompt,
     ...(proven && p.own && { identityKey: folded!.identityKey }),
   });
-  if (said?.t === 'ready') link.hears(said);
+  // Said before the other tab went on, so it only takes that away.
+  if (said?.t === 'ready' && said.forAccount !== 1) link.hears(said);
   if (proven) link.knownAs(folded!.identityKey);
   const login = p.own ? null : (folded ?? null);
   return { wallet: link.wallet(login ?? undefined), login, page: pageBack(p, href) };
