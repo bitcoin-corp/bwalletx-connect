@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.8 (29 Dec 2026)
 
 - **Tabs of a site share one connection to the wallet.** One tab holds it and the others send through it, so an approval
   reaches the tab that asked wherever it arrives. Reconnects back off from 1 to 30 seconds, and a tab keeps within the
@@ -27,9 +27,6 @@
   "This pairing was removed".
 - A call whose parameters can't be turned into text fails at once (`BAD_PARAMS`).
 - A page whose storage is full keeps its pairing for as long as it is open.
-
-## 0.9.8 (11 Dec 2026)
-
 - **Links on the Connect sheet work again.** In 0.9.5 to 0.9.7, "Browser extension" (install), "Get bWalletX" and any
   other link on the sheet did nothing when clicked. The backdrop's close-on-outside-click handler returned `false`
   for every click inside the card, and a handler property that returns false cancels the click. Both sheets now
