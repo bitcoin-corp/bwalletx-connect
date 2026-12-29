@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.10
+
+- **A payment whose sending is unclear is no longer reported as declined.** `pay`, `tip` and `buyToken` read
+  the wallet's code before its words:
+  - `ERR_UNCERTAIN_DELIVERY`, `ERR_SEND_QUEUED`, `ERR_REPEAT_PAYMENT` and `WERR_STORAGE_MAYBE_SENT` always give
+    `maybeSent: true`.
+  - `WALLET_REJECTED` comes from `ERR_PERMISSION_DENIED` or `4001`. The words count only when the wallet sends no code, and
+    only when they are exactly a sentence bWalletX refuses with.
+  - `ERR_WALLET_LOCKED`, `WERR_LOCAL_STORE_NEEDED`, `WERR_NOT_ACTIVE` and `WERR_SPENT_ELSEWHERE` stop before anything is
+    signed: `WALLET_ERROR` with the wallet's own message and `maybeSent: false`.
+  - Anything else gives `maybeSent: true`.
+  - "Not enough funds" is read in the same order.
+- A paired wallet's own `createAction` and `signAction` carry `maybeSent` when the wallet's code says it.
+- `isUserRejection`, `signInErrorText` and `requestAccess` read a refusal in the same way.
+
 ## 0.9.9 (29 Dec 2026)
 
 - **A newer hosted copy works with the npm builds already on sites.** When an npm build (0.9.6 to 0.9.8) handed its
