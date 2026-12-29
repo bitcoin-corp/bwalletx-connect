@@ -24,5 +24,14 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm build
+      # A release adds itself to cdn/releases.json (docs/HOSTED.md). Until it is on npm, this build must be the one in the list.
+      - name: The list of releases
+        run: |
+          node scripts/hosted-list.mjs version
+          if [ -n "$(npm view "@bwalletx/connect@$(node -p "require('./package.json').version")" version 2>/dev/null)" ]; then
+            echo "already on npm"
+          else
+            node scripts/build-hosted.mjs && node scripts/hosted-list.mjs check --files-only
+          fi
       # Every screen in the runner's own Chrome, on a page that enforces Trusted Types
       - run: CHROME="$(which google-chrome)" pnpm test:chrome

@@ -21,6 +21,8 @@
   set directly and never validated. Paths must be http(s) pages of your own site. A drawer item with any other path is left out
   and a slot is greyed out. Icons must be `https:` or `data:image/` (or your own over http on localhost).
 - The avatar on `<bwalletx-signin>` must be `https:` or `data:image/`. Otherwise it is the one made from the key.
+- **For maintainers:** every release is in `cdn/releases.json` with the hash of its hosted file, a release stops if it isn't, and a watcher compares
+  `connect.bwalletx.com` with that list (docs/HOSTED.md). Nothing changes for sites.
 - `markSvg`, `qrSvg` and the shell's `ICONS` still give markup, for pages that use them.
 
 ## 0.9.10 (29 Dec 2026)

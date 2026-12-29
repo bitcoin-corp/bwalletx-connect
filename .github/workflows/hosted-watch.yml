@@ -1,0 +1,58 @@
+# Does connect.bwalletx.com serve exactly what was released (docs/HOSTED.md, "The watcher")? It reads public files only, and holds nothing that can deploy.
+# Off until the repo variable HOSTED_WATCH is "on". An alarm fails the run, opens an issue, and sends a message if the secret HOSTED_ALERT_URL is set.
+name: Watch the hosted script
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: hosted-watch
+
+jobs:
+  watch:
+    if: vars.HOSTED_WATCH == 'on' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main # the list as it is now, whatever this was started on
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Compare
+        id: check
+        run: |
+          set +e
+          node scripts/check-hosted.mjs > "$RUNNER_TEMP/report.txt" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/report.txt"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] || [ "$code" = 1 ] || echo "::warning::connect.bwalletx.com couldn't be checked. See the log."
+
+      - name: Tell somebody
+        if: steps.check.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ALERT_URL: ${{ secrets.HOSTED_ALERT_URL }}
+        run: |
+          title='ALARM: connect.bwalletx.com serves something that was not released'
+          { echo 'What to do: docs/HOSTED.md, "If the alarm goes off".'; echo; echo '```'; tr -d '`' < "$RUNNER_TEMP/report.txt" | head -c 20000; echo '```'; } > "$RUNNER_TEMP/issue.md"
+          if [ -n "$ALERT_URL" ]; then
+            curl -fsS -m 15 --retry 3 -H "Title: $title" -H 'Priority: urgent' -H 'Tags: rotating_light' --data-binary @"$RUNNER_TEMP/report.txt" "$ALERT_URL" > /dev/null || echo '::warning::the message could not be sent'
+          fi
+          open="$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [ -z "$open" ]; then gh issue create --title "$title" --body-file "$RUNNER_TEMP/issue.md"; else echo "issue #$open is already open"; fi
+
+      # A red run is what GitHub sends mail about
+      - if: steps.check.outputs.code == '1'
+        run: exit 1

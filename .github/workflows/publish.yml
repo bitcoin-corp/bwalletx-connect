@@ -45,6 +45,19 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # cdn/releases.json is what the watcher compares connect.bwalletx.com with (docs/HOSTED.md). A version that isn't in it, here and on
+      # the main branch, with this very hash, isn't released at all: nothing is staged, uploaded or deployed.
+      - name: The main branch's list of releases
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git show FETCH_HEAD:cdn/releases.json > "$RUNNER_TEMP/releases.json"
+
+      - name: This version is in the list
+        run: |
+          pnpm build
+          node scripts/build-hosted.mjs
+          node scripts/hosted-list.mjs check --files-only --allowed "$RUNNER_TEMP/releases.json"
+
       # Trusted publishing needs npm 11.5.1 or newer.
       - run: npm install -g npm@12.2.1
 
@@ -67,6 +80,10 @@ jobs:
           else
             node scripts/build-hosted.mjs --archive --keep-live
           fi
+
+      # Every version's bytes, and what each channel may serve
+      - name: Everything in it is in the list
+        run: node scripts/hosted-list.mjs check --allowed "$RUNNER_TEMP/releases.json"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
