@@ -36,7 +36,7 @@ export interface FakePhoneOptions {
   slowActions?: boolean;
   /** These actions are recorded but never answered (their sheet is still up). */
   slow?: string[];
-  /** A wallet that checks `forAccount`, and says so in every sealed ready. */
+  /** A wallet that knows createActionFor and signActionFor, and says so in every sealed ready. Any other one refuses them. */
   forAccount?: boolean | (() => boolean);
   /** A plaintext hello that says so (nobody may trust that). */
   helloForAccount?: boolean;
@@ -170,17 +170,22 @@ export function fakePhone(link: string, socket: SocketFactory, root: PrivateKey,
       state.requests.push(m.action);
       state.ids.push(m.id);
       state.raw.push(m);
-      if (checks() && m.forAccount !== undefined) {
+      const pays = /^(create|sign)Action(For)?$/.test(m.action);
+      if (m.forAccount !== undefined && !m.action.endsWith('For')) throw new Error('forAccount with an action every wallet knows');
+      if (pays && m.action.endsWith('For')) {
         const refuse = async (code: string, message: string) => ws.send(JSON.stringify(await state.sealer!.seal({ t: 'res', id: m.id, error: { code, message } } as PairMessage)));
-        if (!/^0[23][0-9a-f]{64}$/.test(m.forAccount)) return refuse('ERR_INVALID_REQUEST', 'forAccount is not an identity key');
+        if (!checks()) return refuse('ERR_UNSUPPORTED_REQUEST', `Unknown action ${m.action}`);
+        if (!/^0[23][0-9a-f]{64}$/.test(m.forAccount ?? '')) return refuse('ERR_INVALID_REQUEST', 'forAccount is not an identity key');
+        if (!Number.isInteger(m.until) || m.until! <= 0 || m.until! >= 100_000_000_000) return refuse('ERR_INVALID_REQUEST', 'until is not in seconds');
         if (m.forAccount !== ((await pw.getPublicKey!.call(pw, { identityKey: true })) as { publicKey: string }).publicKey) return refuse('ANOTHER_WALLET', 'Another account is open in this wallet.');
+        if (Date.now() > (m.until! + 60) * 1000) return refuse('EXPIRED', 'The site has stopped waiting.');
       }
-      if (m.action === 'createAction') state.spends.push((m.params as { description?: unknown }).description);
-      if (opts.slowActions && m.action === 'createAction') return;
+      if (m.action.startsWith('createAction')) state.spends.push((m.params as { description?: unknown }).description);
+      if (opts.slowActions && m.action.startsWith('createAction')) return;
       if (opts.slow?.includes(m.action)) return;
       if (opts.refuse?.[m.action]) return ws.send(JSON.stringify(await state.sealer.seal({ t: 'res', id: m.id, error: opts.refuse[m.action] } as PairMessage)));
       // ProtoWallet has no createAction: answer a spend with a stand-in txid.
-      const result = m.action === 'createAction' || m.action === 'signAction' ? { txid: '00'.repeat(32) } : m.action === 'isAuthenticated' ? { authenticated: true } : await pw[m.action].call(pw, m.params);
+      const result = pays ? { txid: '00'.repeat(32) } : m.action === 'isAuthenticated' ? { authenticated: true } : await pw[m.action].call(pw, m.params);
       const res: PairMessage = { t: 'res', id: m.id, result };
       answers.set(m.id, res);
       ws.send(JSON.stringify(await state.sealer.seal(res)));

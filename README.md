@@ -156,7 +156,8 @@ wallet and the wallet `BwalletXProvider` gives you do this, also for your own `c
   tablet. A slower one is asked for again, 3 times in all.
 - A HandCash payer has no identity key to ask for, so this doesn't apply to it.
 - **A paired wallet can check the account itself.** One that says so gets the account with the payment, and refuses with
-  `ANOTHER_WALLET` when another one is open. Nothing is asked first, so on a phone it is one trip to the wallet. The pairing
+  `ANOTHER_WALLET` when another one is open. An older wallet refuses that kind of payment as a whole, and is then asked first.
+  Its answer is listened for about a minute longer than other calls, because the clocks may differ. Nothing is asked first, so on a phone it is one trip to the wallet. The pairing
   stays good: the person changes back and pays.
 - **With a wallet that doesn't say so, a payment on one phone can take two trips.** Only the site or the wallet is in front.
   The person taps "Open bWalletX" and the wallet says which account is open: there is nothing to approve yet. They go back

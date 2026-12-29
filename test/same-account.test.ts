@@ -330,14 +330,17 @@ describe('a paired wallet', () => {
       const p = await paired({ forAccount: true });
       expect(p.stored()).toMatchObject({ fa: 1 });
       await expect(p.A.createAction(x())).resolves.toBeTruthy();
-      expect(last(p)).toEqual({ t: 'req', id: p.phone.ids[0], action: 'createAction', params: x(), forAccount: keyOf(first) });
+      expect(last(p)).toEqual({ t: 'req', id: p.phone.ids[0], action: 'createActionFor', params: x(), forAccount: keyOf(first), until: expect.any(Number) });
+      const left = last(p).until! - Date.now() / 1000; // the site waits 20 seconds here, and never less than it says
+      expect(left).toBeGreaterThan(17);
+      expect(left).toBeLessThanOrEqual(20);
       await p.A.signAction({ reference: 'r', spends: {} });
-      expect(last(p)).toMatchObject({ action: 'signAction', params: { reference: 'r', spends: {} }, forAccount: keyOf(first) });
+      expect(last(p)).toMatchObject({ action: 'signActionFor', params: { reference: 'r', spends: {} }, forAccount: keyOf(first) });
       const B = await p.tab(); // after a reload, and through the tab that is connected
       wallets.push(B);
       await expect(pay(B, order)).resolves.toBeTruthy();
-      expect(last(p)).toMatchObject({ action: 'createAction', forAccount: keyOf(first) });
-      expect(p.phone.requests).toEqual(['createAction', 'signAction', 'createAction']);
+      expect(last(p)).toMatchObject({ action: 'createActionFor', forAccount: keyOf(first), until: expect.any(Number) });
+      expect(p.phone.requests).toEqual(['createActionFor', 'signActionFor', 'createActionFor']);
       await p.A.getPublicKey({ identityKey: true });
       expect('forAccount' in last(p)).toBe(false);
     });
@@ -348,22 +351,68 @@ describe('a paired wallet', () => {
       const { c } = p.stored();
       for (const call of [() => p.A.createAction(x()), () => pay(p.A, order)]) expect(await errorOf(call())).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
       expect(p.phone.spends).toEqual([]);
-      expect(p.phone.requests).toEqual(['createAction', 'createAction']);
+      expect(p.phone.requests).toEqual(['createActionFor', 'createActionFor']);
       expect([p.stored().c, p.phone.closed]).toEqual([c, undefined]);
       p.phone.open(first);
       await expect(p.A.createAction(x())).resolves.toBeTruthy();
     });
 
     it('it can’t read the request: nothing was sent', async () => {
-      const refuse = { createAction: { code: 'ERR_INVALID_REQUEST', message: 'forAccount is not an identity key' } };
+      const refuse = { createActionFor: { code: 'ERR_INVALID_REQUEST', message: 'forAccount is not an identity key' } };
       const { A } = await paired({ forAccount: true, refuse });
       expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'ERR_INVALID_REQUEST', maybeSent: false });
       expect(await errorOf(pay(A, order))).toMatchObject({ code: 'WALLET_ERROR', maybeSent: false });
     });
 
-    it('no answer: it may have been sent, and the words say to look at which account is open', async () => {
-      const { A } = await paired({ forAccount: true, slowActions: true }, { callTimeoutMs: 300 });
-      expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'NO_ANSWER_MAYBE_SENT', maybeSent: true, message: expect.stringContaining('which account is open') });
+    it('too late for the wallet: nothing was sent', async () => {
+      const { A } = await paired({ forAccount: true, refuse: { createActionFor: { code: 'EXPIRED', message: 'The site has stopped waiting.' } } });
+      expect(await errorOf(A.createAction(x()))).toMatchObject({ code: 'EXPIRED', maybeSent: false });
+      expect(await errorOf(pay(A, order))).toMatchObject({ code: 'WALLET_ERROR', maybeSent: false });
+    });
+
+    describe('an older wallet has the pairing when the payment comes, and nobody knew', () => {
+      const old = async () => {
+        const wallet = { forAccount: true };
+        const p = await pairedLive(wallet);
+        wallet.forAccount = false;
+        return p;
+      };
+      it('another account is open: it refuses, is asked, and the payment stops', async () => {
+        const p = await old();
+        p.phone.open(second);
+        expect(await errorOf(pay(p.A, order))).toMatchObject({ code: 'ANOTHER_WALLET', maybeSent: false });
+        expect(p.phone.requests).toEqual(['createActionFor', 'getPublicKey']);
+        expect(p.phone.spends).toEqual([]);
+        expect(p.stored()).not.toHaveProperty('fa');
+      });
+      it('the right account: paid once, and the next one is asked first at once', async () => {
+        const p = await old();
+        await expect(pay(p.A, order)).resolves.toBeTruthy();
+        expect(p.phone.requests).toEqual(['createActionFor', 'getPublicKey', 'createAction']);
+        expect(p.phone.spends).toHaveLength(1);
+        const [named, , plain] = p.phone.raw.slice(-3);
+        expect(plain!.params).toEqual(named!.params);
+        for (const k of ['forAccount', 'until']) expect(plain).not.toHaveProperty(k);
+        await p.A.signAction({ reference: 'r', spends: {} });
+        expect(p.phone.requests.slice(3)).toEqual(['getPublicKey', 'signAction']);
+      });
+      it('…also when it goes through another tab', async () => {
+        const p = await old();
+        const B = await p.tab();
+        wallets.push(B);
+        await expect(B.createAction(x())).resolves.toBeTruthy();
+        expect(p.phone.requests).toEqual(['createActionFor', 'getPublicKey', 'createAction']);
+        expect(p.phone.spends).toHaveLength(1);
+      });
+    });
+
+    it('any other error is no refusal: the ordinary payment doesn’t follow', async () => {
+      const p = await paired({ forAccount: true, refuse: { signActionFor: { code: 'ERR_UNKNOWN', message: 'something went wrong' } } });
+      const e = await errorOf(p.A.signAction({ reference: 'r', spends: {} }));
+      expect(e).toMatchObject({ code: 'ERR_UNKNOWN' });
+      expect(e).not.toHaveProperty('maybeSent');
+      expect(p.phone.requests).toEqual(['signActionFor']);
+      expect(p.stored()).toMatchObject({ fa: 1 });
     });
 
     it('a wallet that doesn’t say so is asked first, also when its plain hello says it', async () => {
@@ -392,7 +441,7 @@ describe('a paired wallet', () => {
       await p.phone.ready();
       await until(() => 'fa' in p.stored());
       await expect(p.A.createAction(x())).resolves.toBeTruthy();
-      expect(p.phone.requests).toEqual(['getPublicKey', 'createAction']);
+      expect(p.phone.requests).toEqual(['getPublicKey', 'createActionFor']);
     });
 
     it('…while a payment gets ready to go: it is asked first after all', async () => {
@@ -499,8 +548,9 @@ describe('a paired wallet', () => {
         const p = await pairedLive(wallet);
         const { fh } = p.stored() as unknown as { fh: number };
         const store = (more: object) => p.m.set(KEY, JSON.stringify({ ...p.stored(), fa: 1, ...more }));
-        for (const [when, first_] of [[fh - 1, 'getPublicKey'], [fh, 'getPublicKey'], [undefined, 'getPublicKey'], [fh + 1, 'createAction']] as const) {
+        for (const [when, first_] of [[fh - 1, 'getPublicKey'], [fh, 'getPublicKey'], [undefined, 'getPublicKey'], [fh + 1, 'createActionFor']] as const) {
           store({ fh: when });
+          wallet.forAccount = first_ === 'createActionFor';
           p.phone.requests.length = 0;
           await p.A.createAction(x());
           expect([when, p.phone.requests[0]]).toEqual([when, first_]);

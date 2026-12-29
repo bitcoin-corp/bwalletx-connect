@@ -248,6 +248,26 @@ const notSent = (action: string, e: Error): Error =>
 /** A payment that waited longer than that, and hasn't been sent. Never seen outside `Link.spend`. */
 class Unconfirmed extends Error {}
 
+/** The wallet doesn't know the payment that names its account, and refused it. Never seen outside `Link.spend`. */
+class Unknown extends Error {}
+/** What the wallets that don't know an action answer. ⚠ Only this says so: never silence. */
+const UNSUPPORTED = 'ERR_UNSUPPORTED_REQUEST';
+/** Answers to a payment that say that nothing was signed or sent. */
+const REFUSED = new Set([ANOTHER_WALLET, 'ERR_INVALID_REQUEST', 'EXPIRED']);
+/**
+ * The wallet takes a payment that names its account up to a minute after its `until`, as the two clocks may differ. So its
+ * answer is listened for this much longer, before nobody knows what became of it.
+ */
+const LISTEN_MS = 65_000;
+const noAnswer = () => Object.assign(new Error('No answer from bWalletX. Open it, unlocked, with the account that is connected here, and approve.'), { code: 'NO_ANSWER' });
+/** A request as it goes to the wallet. `by`: when it ends here without an answer. */
+const request = (r: { id: string; action: string; params: unknown; forAccount?: string; by: number }): PairMessage => ({
+  t: 'req',
+  id: r.id,
+  params: r.params,
+  ...(r.forAccount ? { action: `${r.action}For`, forAccount: r.forAccount, until: Math.floor((r.by - LISTEN_MS) / 1000) } : { action: r.action }),
+});
+
 /** Storage that no other tab can see. */
 const alone = new WeakSet<PairStorage>();
 function memoryStorage(): PairStorage {
@@ -783,8 +803,9 @@ class Link {
     if (!this.isOpen()) return 'busy';
     if (!(await this.room(() => Date.now() > r.until))) return 'busy';
     const sealer = this.sealer;
-    await sealer.send({ t: 'req', id: r.id, action: r.action, params: r.params, forAccount: r.forAccount }, (frame) => {
+    await sealer.send(request(r), (frame) => {
       if (this.sealer !== sealer) throw new Error('Another pairing now');
+      if (r.forAccount && Date.now() >= r.by - LISTEN_MS) throw new Error('Too late');
       if (r.forAccount && !this.p.fa) throw new Error('This wallet doesn’t check the account'); // the tab that asked finds that out
       if (Date.now() > r.until) throw new Error('Too late');
       if (!this.isOpen()) throw new Error('Not connected to the bWalletX pairing service');
@@ -845,10 +866,10 @@ class Link {
     if (msg.error) {
       const { code, message } = msg.error;
       // ⚠ ANOTHER_WALLET here is about the account that is open. The pairing is as good as before.
-      const refused = isSpend(w.action) && (code === ANOTHER_WALLET || code === 'ERR_INVALID_REQUEST');
-      w.reject(Object.assign(new Error(message), { code, ...(refused && { maybeSent: false }) }));
-    }
-    else {
+      const refused = isSpend(w.action) && REFUSED.has(code);
+      if (w.forAccount && code === UNSUPPORTED) w.reject(new Unknown());
+      else w.reject(Object.assign(new Error(message), { code, ...(refused && { maybeSent: false }) }));
+    } else {
       const asked = w.params as { identityKey?: unknown } | null;
       // ⚠ Only while nobody is known. After that only a sign-in that was checked, or connecting again, changes who it is:
       // the site may ask for the key at any time, and would pay from whichever account is open then.
@@ -873,6 +894,10 @@ class Link {
   private dropLate(id: string, w: Waiting): boolean {
     const c = w.confirmed;
     if (!c || !untouched(w) || this.waiting.get(id) !== w) return false;
+    if (w.forAccount && Date.now() >= w.by - LISTEN_MS) {
+      this.fail(id, w, noAnswer()); // its time is up, and it never went
+      return true;
+    }
     try {
       stillAs(c.as, this.expects);
     } catch (e) {
@@ -1269,7 +1294,7 @@ class Link {
     const over = () => this.waiting.get(id) !== w || w.handed || (w.sent && !again);
     if (!(await this.room(over))) return;
     const sealer = this.sealer;
-    return sealer.send({ t: 'req', id, action: w.action, params: w.params, forAccount: w.forAccount }, (frame) => {
+    return sealer.send(request({ ...w, id }), (frame) => {
       if (over() || this.dropLate(id, w)) return;
       if (this.sealer !== sealer) throw new Error('Another pairing now'); // sealed for the old one: it goes again
       const ws = this.ws;
@@ -1324,7 +1349,9 @@ class Link {
         return await this.start(action, params, { confirmed: { as: expected!, until: at + counts, sealer: this.sealer }, forAccount });
       } catch (e) {
         if (isAnother(e)) this.moved = true;
-        if (!(e instanceof Unconfirmed)) throw e;
+        // An older wallet has the pairing now. It refused, so nothing was sent: it is asked first, and gets the ordinary one.
+        if (e instanceof Unknown) this.hears({ t: 'ready' });
+        else if (!(e instanceof Unconfirmed)) throw e;
       }
     }
     throw tooSlow();
@@ -1332,16 +1359,19 @@ class Link {
 
   private async start(action: string, params: unknown, how: Pick<Waiting, 'confirmed' | 'check' | 'grant' | 'forAccount'> = {}): Promise<unknown> {
     const id = `${action}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const ms = this.timeoutMs + (how.forAccount ? LISTEN_MS : 0);
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         const w = this.waiting.get(id);
         if (!w || !this.waiting.delete(id)) return;
-        if (!mayHaveActed(w)) reject(notSent(action, Object.assign(new Error('No answer from bWalletX. Open it, unlocked, with the account that is connected here, and approve.'), { code: 'NO_ANSWER' })));
+        if (!mayHaveActed(w)) reject(notSent(action, noAnswer()));
         else reject(maybeSent('No answer from bWalletX.'));
-      }, this.timeoutMs);
-      this.waiting.set(id, { resolve, reject, timer, action, params, sent: false, by: Date.now() + this.timeoutMs, ...how });
+      }, ms);
+      this.waiting.set(id, { resolve, reject, timer, action, params, sent: false, by: Date.now() + ms, ...how });
     });
-    const late = how.confirmed && !how.forAccount ? setTimeout(() => this.waiting.has(id) && this.dropLate(id, this.waiting.get(id)!), how.confirmed.until - Date.now() + 1) : undefined;
+    // When it hasn't gone by then, it doesn't go any more.
+    const last = how.forAccount ? this.timeoutMs : how.confirmed ? how.confirmed.until - Date.now() : undefined;
+    const late = last !== undefined ? setTimeout(() => this.waiting.has(id) && this.dropLate(id, this.waiting.get(id)!), last + 1) : undefined;
     this.tries = 0;
     this.listen();
     const heard = () => (clearTimeout(late), this.listen());

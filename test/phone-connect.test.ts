@@ -700,14 +700,70 @@ describe('a payment on one phone', () => {
       s.relay.kill([...s.relay.channels.keys()][0]!, 'site'); // the first tab is asleep: the new one gets it from the return
       await s.phone.connect();
       const { wallet, identityKey } = (await resumeConnect({ ...back(s), goBack: false }))!;
-      slow.push('createAction');
+      slow.push('createActionFor');
       const paid = wallet.createAction({ description: 'hello' });
       await until(() => s.phone.raw.length);
-      expect(s.phone.raw).toMatchObject([{ action: 'createAction', forAccount: identityKey }]);
+      expect(s.phone.raw).toMatchObject([{ action: 'createActionFor', forAccount: identityKey }]);
       await s.phone.ws!.send(JSON.stringify(await s.phone.sealer!.seal({ t: 'res', id: s.phone.ids[0]!, result: { txid: 'paid' } })));
       await expect(paid).resolves.toEqual({ txid: 'paid' });
-      expect(s.phone.requests).toEqual(['createAction']);
+      expect(s.phone.requests).toEqual(['createActionFor']);
     }
+  });
+
+  describe('named for its account: how long the answer is listened for', () => {
+    const MIN = 60_000;
+    const named = async (o: Parameters<typeof restorePairing>[0] = {}) => {
+      const s = samePhone({ phone: { forAccount: true, slow: ['createActionFor'] } });
+      await s.paired;
+      const w = (await restorePairing({ storage: s.storage, socket: s.relay.socket, openPrompt: false, ...o }))!;
+      connectedAs(w, s.root.toPublicKey().toString());
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const began = Date.now();
+      let end: unknown;
+      void w.createAction({ description: 'hello' }).then((r) => (end = r), (e: unknown) => (end = e));
+      const ended = async () => { for (const by = performance.now() + 4000; !end; await turn()) if (performance.now() > by) throw new Error('it still waits'); return end; };
+      const asked = async () => { for (const by = performance.now() + 4000; !s.phone.raw.length; await turn(), await pass(1)) if (performance.now() > by) throw new Error('nothing was asked'); };
+      const reply = async (r: object) => s.phone.ws!.send(JSON.stringify(await s.phone.sealer!.seal({ t: 'res', id: s.phone.ids[0]!, ...r } as never)));
+      return { s, began, ended, asked, reply, end: () => end };
+    };
+
+    it('the wallet has until the site’s time is up, and a minute for the clocks: an answer in that minute counts', async () => {
+      for (const [r, is] of [
+        [{ result: { txid: 'paid' } }, { txid: 'paid' }],
+        [{ error: { code: 'EXPIRED', message: 'The site has stopped waiting.' } }, { code: 'EXPIRED', maybeSent: false }],
+      ] as const) {
+        const { s, began, asked, ended, reply, end } = await named();
+        await asked();
+        expect(s.phone.raw[0]!.until).toBe(Math.floor((began + 2 * MIN) / 1000));
+        await pass(3 * MIN); // the last moment for the wallet, and some way to go for its answer
+        expect(end()).toBeUndefined();
+        await reply(r);
+        expect(await ended()).toMatchObject(is);
+        vi.useRealTimers();
+      }
+    });
+
+    it('…after that nobody knows. Silence is no refusal: nothing else is sent', async () => {
+      const { s, asked, ended, end } = await named();
+      await asked();
+      await pass(3 * MIN + 4_000);
+      expect(end()).toBeUndefined();
+      await pass(2_000);
+      expect(await ended()).toMatchObject({ code: 'NO_ANSWER_MAYBE_SENT', maybeSent: true, message: expect.stringContaining('which account is open') });
+      await pass(MIN);
+      expect(s.phone.requests).toEqual(['createActionFor']);
+    });
+
+    it('one that couldn’t go in the site’s own time doesn’t go any more, and says so then', async () => {
+      vi.stubGlobal('BroadcastChannel', undefined); // no other tab to send it
+      const { s, ended, end } = await named({ socket: () => { throw new Error('offline'); } });
+      await pass(2 * MIN - 100);
+      expect(end()).toBeUndefined();
+      await pass(200);
+      expect(await ended()).toMatchObject({ code: 'NO_ANSWER', maybeSent: false });
+      expect(s.phone.requests).toEqual([]);
+      vi.unstubAllGlobals();
+    });
   });
 
   it('a wallet on another device: 20 seconds is too long there, so it is asked again', async () => {

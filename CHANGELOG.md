@@ -38,7 +38,8 @@
   `connectedAs(wallet, identityKey)`. Once an account is known, only signing in or connecting again changes it. After
   Disconnect that wallet doesn't pay until somebody connects with it again. An answer counts for 10 seconds from when the
   question was sent, or 2 minutes when a paired wallet is used on a phone or tablet. A paired wallet that says it checks the account
-  itself gets the account with the payment and isn't asked first, so on one phone that is one trip to the wallet. With any
+  itself gets the account with the payment and isn't asked first, so on one phone that is one trip to the wallet. An
+  older wallet refuses that kind of payment as a whole, and is then asked first. With any
   other wallet it can take two: one to say which account is open, and one to approve.
 - **`maybeSent` is true only when a payment may have left.** One that stopped before it was sent says `maybeSent: false`, and
   so does a paired wallet's own `createAction` or `signAction` that ended without an answer.
