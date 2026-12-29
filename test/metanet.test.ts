@@ -513,7 +513,7 @@ describe('8. no coins for the fee: one plain message', () => {
     await expect(pay(wallet(new WERR_INSUFFICIENT_FUNDS(500, 400)), { to: to(), sats: 100 })).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS' });
     await expect(pay(wallet(new Error('Not enough funds to cover the fee')), { to: to(), sats: 100 })).rejects.toMatchObject({ message: NO_COINS_TEXT });
     await expect(pay(wallet(new Error('broadcast failed')), { to: to(), sats: 100 })).rejects.toMatchObject({ code: 'WALLET_ERROR', maybeSent: true });
-    await expect(pay(wallet(new Error('User denied')), { to: to(), sats: 100 })).rejects.toMatchObject({ code: 'WALLET_REJECTED' });
+    await expect(pay(wallet(new Error('Permission denied.')), { to: to(), sats: 100 })).rejects.toMatchObject({ code: 'WALLET_REJECTED' });
   });
 });
 

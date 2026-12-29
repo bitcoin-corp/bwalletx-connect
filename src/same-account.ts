@@ -4,6 +4,7 @@
  */
 import type { WalletInterface } from '@bsv/sdk';
 import { ANOTHER_WALLET } from './codes.js';
+import { saysSent } from './refusal.js';
 import type { Brc100Wallet } from './wallet-like.js';
 
 /** The BRC-100 calls that make or finish a payment. */
@@ -138,7 +139,13 @@ export function guarded(wallet: WalletInterface): WalletInterface {
         if (typeof name !== 'string' || !isSpend(name)) return v.bind(wallet);
         return async (...args: unknown[]) => {
           (await confirmed(wallet))();
-          return v.apply(wallet, args);
+          try {
+            return await v.apply(wallet, args);
+          } catch (e) {
+            const maybeSent = saysSent(e);
+            if (maybeSent !== undefined && e instanceof Error && Object.isExtensible(e)) Object.assign(e, { maybeSent });
+            throw e;
+          }
         };
       },
     });

@@ -182,6 +182,16 @@ describe('a wallet in this browser', () => {
     expect(w.createAction).not.toHaveBeenCalled();
   });
 
+  it('the wallet that the provider gives says whether a payment may have been sent, when the wallet’s code does', async () => {
+    const fails = (code?: string) => {
+      const wallet = { createAction: async () => Promise.reject(Object.assign(new Error('x'), { ...(code && { code }) })) } as unknown as WalletInterface;
+      return guarded(wallet).createAction({ description: 'x' }).catch((e: { maybeSent?: boolean }) => e.maybeSent);
+    };
+    expect(await fails('ERR_UNCERTAIN_DELIVERY')).toBe(true);
+    expect(await fails('WERR_NOT_ACTIVE')).toBe(false);
+    expect(await fails()).toBeUndefined();
+  });
+
   it('a page’s own calls: confirmAccount, or a wallet that does it by itself', async () => {
     const w = browserWallet();
     await confirmAccount(w.wallet); // nobody is connected: nothing to compare

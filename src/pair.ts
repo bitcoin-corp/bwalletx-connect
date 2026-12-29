@@ -4,6 +4,7 @@ import { promptWhile, type OpenPrompt, type SameDevice } from './open-prompt.js'
 import { keepBundled } from './runtime.js';
 import { inOrder } from './in-order.js';
 import { ANOTHER_WALLET } from './codes.js';
+import { saysSent } from './refusal.js';
 import { ASK_TIMES, askAccount, asksItself, CONFIRMED_MS, CONFIRMED_SAME_PHONE_MS, connectedAs, isSpend, notedAccount, stillAs, tooSlow, type Asked } from './same-account.js';
 import { Tabs, type Answer, type Handed } from './tabs.js';
 import {
@@ -866,9 +867,9 @@ class Link {
     if (msg.error) {
       const { code, message } = msg.error;
       // ⚠ ANOTHER_WALLET here is about the account that is open. The pairing is as good as before.
-      const refused = isSpend(w.action) && REFUSED.has(code);
+      const sent = isSpend(w.action) ? (REFUSED.has(code) ? false : saysSent(msg.error)) : undefined;
       if (w.forAccount && code === UNSUPPORTED) w.reject(new Unknown());
-      else w.reject(Object.assign(new Error(message), { code, ...(refused && { maybeSent: false }) }));
+      else w.reject(Object.assign(new Error(message), { code, ...(sent !== undefined && { maybeSent: sent }) }));
     } else {
       const asked = w.params as { identityKey?: unknown } | null;
       // ⚠ Only while nobody is known. After that only a sign-in that was checked, or connecting again, changes who it is:

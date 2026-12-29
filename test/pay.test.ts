@@ -1,5 +1,7 @@
 import { P2PKH, PrivateKey, ProtoWallet, PublicKey, type WalletInterface } from '@bsv/sdk';
 import { describe, expect, it, vi } from 'vitest';
+import { toAccessError } from '../src/access-client';
+import { isUserRejection } from '../src/account';
 import { BRC29_PROTOCOL, PaymentError, amountInSats, buyToken, pay, tip } from '../src/pay';
 
 const me = PrivateKey.fromRandom();
@@ -56,7 +58,7 @@ describe('pay', () => {
   });
 
   it('never retries: a declined or failed spend throws once', async () => {
-    const declined = fakeWallet(vi.fn(async () => Promise.reject(new Error('User denied the request'))));
+    const declined = fakeWallet(vi.fn(async () => Promise.reject(new Error('Permission denied.'))));
     const e = await pay(declined, { to: PrivateKey.fromRandom().toAddress(), sats: 1 }).catch((x) => x);
     expect(e).toBeInstanceOf(PaymentError);
     expect(e).toMatchObject({ code: 'WALLET_REJECTED', maybeSent: false });
@@ -64,6 +66,76 @@ describe('pay', () => {
     const broken = fakeWallet(vi.fn(async () => Promise.reject(new Error('socket hang up'))));
     await expect(pay(broken, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })).rejects.toMatchObject({ code: 'WALLET_ERROR', maybeSent: true });
     expect(broken.createAction).toHaveBeenCalledTimes(1);
+  });
+
+  describe('what the wallet’s error means', () => {
+    const script = new P2PKH().lock(PrivateKey.fromRandom().toAddress()).toHex();
+    const ways: [string, (w: WalletInterface) => Promise<unknown>][] = [
+      ['pay', (w) => pay(w, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })],
+      ['tip', (w) => tip(w, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })],
+      ['buyToken', (w) => buyToken(w, { token: '$X', amount: 1, quote: async () => ({ outputs: [{ script, satoshis: 1 }] }) })],
+    ];
+    const fails = async (error: unknown) => {
+      const all = [];
+      for (const [, go] of ways) {
+        const w = fakeWallet(vi.fn(async () => Promise.reject(error)));
+        const e = (await go(w).then(() => null, (x) => x)) as PaymentError;
+        expect(w.createAction).toHaveBeenCalledTimes(1);
+        all.push([e.code, e.maybeSent]);
+      }
+      expect(new Set(all.map(String)).size).toBe(1);
+      return all[0];
+    };
+    const coded = (message: string, code: unknown, more = {}) => Object.assign(new Error(message), { code, ...more });
+    const UNCLEAR = ['ERR_UNCERTAIN_DELIVERY', 'ERR_SEND_QUEUED', 'ERR_REPEAT_PAYMENT', 'WERR_STORAGE_MAYBE_SENT'];
+    const WORDS = ['The user aborted a request.', 'The operation was aborted', 'Broadcast rejected: timeout', 'Request cancelled', 'Permission denied.', 'Not enough funds', 'User denied', ''];
+
+    for (const code of UNCLEAR)
+      it(`${code}: it may have been sent, whatever the words are`, async () => {
+        for (const words of WORDS) expect([words, await fails(coded(words, code))]).toEqual([words, ['WALLET_ERROR', true]]);
+      });
+
+    it('the person said no: the wallet’s code for that', async () => {
+      for (const words of ['Permission denied.', 'You closed it', '']) {
+        expect(await fails(coded(words, 'ERR_PERMISSION_DENIED', { status: 403, isError: true }))).toEqual(['WALLET_REJECTED', false]);
+        expect(await fails(coded(words, 4001))).toEqual(['WALLET_REJECTED', false]);
+      }
+    });
+
+    it('any other code is no refusal, even with the words of one', async () => {
+      for (const code of ['ERR_INTERNAL', 'ERR_BROADCAST', 5, -32603, 'ABORT_ERR', 20])
+        for (const words of ['User denied the request', 'Permission denied.', 'The operation was aborted', 'insufficient funds'])
+          expect([code, words, await fails(coded(words, code))]).toEqual([code, words, ['WALLET_ERROR', true]]);
+    });
+
+    it('it stopped before anything was signed, and nobody said no: the wallet’s own message, and nothing was sent', async () => {
+      for (const code of ['ERR_WALLET_LOCKED', 'WERR_LOCAL_STORE_NEEDED', 'WERR_NOT_ACTIVE', 'WERR_SPENT_ELSEWHERE'])
+        for (const words of WORDS) expect([code, words, await fails(coded(words, code))]).toEqual([code, words, ['WALLET_ERROR', false]]);
+      const w = fakeWallet(vi.fn(async () => Promise.reject(coded('Your wallet is locked.', 'ERR_WALLET_LOCKED'))));
+      await expect(pay(w, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })).rejects.toThrow('Your wallet is locked.');
+      for (const words of WORDS) expect(await fails(coded(words, 'WERR_INSUFFICIENT_FUNDS'))).toEqual(['INSUFFICIENT_FUNDS', false]);
+    });
+
+    it('no code: only the sentences that wallets refuse with', async () => {
+      for (const words of ['Permission denied.', 'Permission denied by user', 'User denied reconnect', 'The user has denied the request for permission.', 'User dismissed the unlock request']) {
+        expect([words, await fails(new Error(words))]).toEqual([words, ['WALLET_REJECTED', false]]);
+        // As @bsv/sdk passes it on from a wallet that sent none, or one it doesn't know (code 1).
+        expect([words, await fails(coded(words, 1, { isError: true }))]).toEqual([words, ['WALLET_REJECTED', false]]);
+      }
+      for (const words of [...WORDS.slice(0, 4), 'Broadcast failed: the node rejected the transaction', 'Transaction rejected', 'user session expired', 'fetch aborted', 'Permission denied by the storage server', 'Error: User denied, then sent', 'User denied', 'Broadcast failed: insufficient funds', 'socket hang up', ''])
+        expect([words, await fails(new Error(words))]).toEqual([words, ['WALLET_ERROR', true]]);
+      expect(await fails('Permission denied.')).toEqual(['WALLET_REJECTED', false]);
+      expect(await fails(undefined)).toEqual(['WALLET_ERROR', true]);
+    });
+
+    it('isUserRejection reads it the same way, for a site’s own calls', () => {
+      for (const code of UNCLEAR) for (const words of WORDS) expect(isUserRejection(coded(words, code))).toBe(false);
+      for (const words of ['The user aborted a request.', 'Broadcast rejected: timeout', 'connect ECONNREFUSED: connection refused']) expect(isUserRejection(new Error(words))).toBe(false);
+      for (const e of [coded('x', 'ERR_PERMISSION_DENIED'), coded('x', 4001), new Error('Permission denied.'), new Error('cancelled'), new Error('Pairing was declined in bWalletX'), new PaymentError('WALLET_REJECTED', 'x')]) expect(isUserRejection(e)).toBe(true);
+      expect(isUserRejection(new PaymentError('WALLET_ERROR', 'The wallet doesn’t know yet: The user aborted a request.', true))).toBe(false);
+      expect(toAccessError(coded('Broadcast rejected: timeout', 'ERR_UNCERTAIN_DELIVERY')).code).toBe('bad_request');
+      expect(toAccessError(new Error('User rejected the request')).code).toBe('user_rejected');
+    });
   });
 
   it('tip labels the action; a legacy payer is used as-is', async () => {

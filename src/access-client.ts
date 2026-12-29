@@ -13,6 +13,7 @@ import {
   type AccessResponse,
   type HoldingProof,
 } from './access.js';
+import { isUserRejection } from './account.js';
 import { openWallet, type SignInOptions } from './signin.js';
 import type { Brc100Wallet } from './wallet-like.js';
 
@@ -50,7 +51,7 @@ export function toAccessError(e: unknown): AccessError {
   const err = e as { code?: string; message?: string; status?: number } | null;
   const msg = String(err?.message ?? e ?? '');
   if (err?.code === 'NOT_FOUND') return new AccessError('not_installed', msg);
-  if (/reject|denied|declin|cancel|user/i.test(msg) || err?.code === 'ERR_USER_REJECTED' || err?.status === 4001) {
+  if (isUserRejection(e) || err?.code === 'ERR_USER_REJECTED' || err?.status === 4001) {
     return new AccessError('user_rejected', msg);
   }
   return new AccessError('bad_request', msg || 'access failed');

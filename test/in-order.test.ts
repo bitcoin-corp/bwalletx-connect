@@ -2,6 +2,7 @@ import { PrivateKey } from '@bsv/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pairBwalletX, restorePairing, type PairStorage } from '../src/pair';
 import { SEAL_LIMIT, Sealer, deriveSession, isSealed, newChannel, type PairMessage, type SealedFrame } from '../src/protocol';
+import { pay } from '../src/pay';
 import { FakeRelay } from './fake-relay';
 import { fakePhone, type FakePhoneOptions } from './phone';
 
@@ -337,6 +338,29 @@ it('parameters that cannot be turned into text fail at once, and nothing else do
   await expect(wallet.createAction(loop as never)).rejects.toMatchObject({ code: 'BAD_PARAMS' });
   await expect(good).resolves.toBeTruthy();
   expect(phone.requests).toEqual(['createAction']);
+});
+
+it('an error whose code says whether a payment was sent carries that, and pay() passes it on', async () => {
+  const { phone, wallet } = await paired({ slowActions: true, slow: ['getPublicKey'] }, 60_000);
+  const answer = async (code: string, message: string) => {
+    const n = phone.ids.length;
+    await vi.waitFor(() => expect(phone.ids.length).toBeGreaterThan(n));
+    phone.ws!.send(JSON.stringify(await phone.sealer!.seal({ t: 'res', id: phone.ids.at(-1)!, error: { code, message } })));
+  };
+  for (const code of ['ERR_UNCERTAIN_DELIVERY', 'ERR_SEND_QUEUED', 'ERR_REPEAT_PAYMENT', 'WERR_STORAGE_MAYBE_SENT']) {
+    void answer(code, 'Broadcast rejected: timeout');
+    await expect(wallet.createAction({ description: 'x' })).rejects.toMatchObject({ code, maybeSent: true });
+    void answer(code, 'The user aborted a request.');
+    await expect(pay(wallet, { to: PrivateKey.fromRandom().toAddress(), sats: 1 })).rejects.toMatchObject({ code: 'WALLET_ERROR', maybeSent: true });
+  }
+  for (const code of ['ERR_PERMISSION_DENIED', 'ERR_WALLET_LOCKED']) {
+    void answer(code, 'x');
+    await expect(wallet.createAction({ description: 'x' })).rejects.toMatchObject({ code, maybeSent: false });
+  }
+  void answer('ERR_INTERNAL', 'x');
+  expect(await wallet.createAction({ description: 'x' }).catch((e: object) => e)).not.toHaveProperty('maybeSent');
+  void answer('ERR_PERMISSION_DENIED', 'x');
+  expect(await wallet.getPublicKey({ identityKey: true }).catch((e: object) => e)).not.toHaveProperty('maybeSent');
 });
 
 it('a storage that is full does not lose an answer', async () => {
