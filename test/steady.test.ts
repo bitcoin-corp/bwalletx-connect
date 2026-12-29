@@ -13,6 +13,7 @@ afterEach(async () => {
   await relay.stop();
 });
 const pay = (w: { createAction(p: { description: string }): Promise<unknown> }, description = 'x') => w.createAction({ description });
+const BroadcastChannelPost = BroadcastChannel.prototype.postMessage;
 const mine = <T extends { close(): void }>(w: T) => (wallets.push(w), w);
 
 describe('two windows that both wait for an approval', () => {
@@ -168,6 +169,127 @@ describe('a newer pairing, made in another window', () => {
   });
 });
 
+describe('a spend is never sent twice, and never said to have failed when it may have happened', () => {
+  const codeOf = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string; message: string }) => e.code ?? e.message);
+  /** Until `go`, the next key that is worked out isn't ready. */
+  const slowKey = () => {
+    const real = crypto.subtle.deriveBits.bind(crypto.subtle);
+    let go = () => {};
+    const held = new Promise<void>((r) => (go = r));
+    vi.spyOn(crypto.subtle, 'deriveBits').mockImplementationOnce(async (...a) => (await held, real(...a)));
+    return () => go();
+  };
+  const slowSite = (ms: number) => {
+    const real = crypto.subtle.encrypt.bind(crypto.subtle);
+    let first = true;
+    vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...a) => {
+      const site = new TextDecoder().decode((a[0] as AesGcmParams).additionalData as Uint8Array).startsWith('site');
+      if (site && first) {
+        first = false;
+        await wait(ms);
+      }
+      return real(...a);
+    });
+  };
+
+  it('it goes out on the old pairing while the newer one is being taken up: it stays there', async () => {
+    const mem = memory();
+    const first = await pairedHere(relay, { slowActions: true }, {}, mem);
+    mine(first.A);
+    await wait(5);
+    const second = await pairedHere(relay, {}, {}, mem);
+    mine(second.A);
+    const go = slowKey();
+    const paid = pay(first.A, 'once');
+    await wait(30);
+    // The wallet says it is back, so what waits is sent.
+    first.phone.ws!.send(JSON.stringify(await first.phone.sealer!.seal({ t: 'ready' })));
+    await until(() => first.phone.spends.length === 1);
+    go();
+    await wait(100);
+    expect(second.phone.spends).toEqual([]);
+    await first.answer(0, { txid: 'once' });
+    await expect(paid).resolves.toEqual({ txid: 'once' });
+    expect(first.phone.spends).toEqual(['once']);
+    // And now that nothing waits, the newer one is taken up.
+    await pay(first.A, 'next');
+    expect(second.phone.spends).toEqual(['next']);
+    vi.restoreAllMocks();
+  });
+
+  it('…the same for one that another window had it send', async () => {
+    const mem = memory();
+    const first = await pairedHere(relay, { slowActions: true }, {}, mem);
+    mine(first.A);
+    const B = mine(await first.tab());
+    await wait(5);
+    const paid = pay(B, 'for B');
+    await until(() => first.phone.spends.length === 1);
+    const second = await pairedHere(relay, {}, {}, mem);
+    mine(second.A);
+    void pay(first.A, 'its own').catch(() => {});
+    await until(() => first.phone.spends.length === 2);
+    await first.answer(0, { txid: 'for B' });
+    await expect(paid).resolves.toEqual({ txid: 'for B' });
+    expect(second.phone.spends).toEqual([]);
+  });
+
+  it('handed to another window, and the time is up before that one could send it: it isn’t sent afterwards, and isn’t said to have failed', async () => {
+    const { phone, A, tab } = await pairedHere(relay, {}, { callTimeoutMs: 400 });
+    mine(A);
+    const B = mine(await tab());
+    slowSite(700);
+    expect(await codeOf(pay(B, 'late'))).toBe('NO_ANSWER_MAYBE_SENT');
+    await wait(800);
+    expect(phone.spends).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it('…a read is simply not answered', async () => {
+    const { A, tab } = await pairedHere(relay, {}, { callTimeoutMs: 400 });
+    mine(A);
+    const B = mine(await tab());
+    slowSite(700);
+    expect(await codeOf(B.getPublicKey({ identityKey: true }))).toBe('NO_ANSWER');
+    vi.restoreAllMocks();
+  });
+
+  it('…the pairing is removed meanwhile: the same', async () => {
+    const { A, tab } = await pairedHere(relay);
+    mine(A);
+    const B = mine(await tab());
+    slowSite(500);
+    const paid = codeOf(pay(B, 'x'));
+    const read = codeOf(B.getPublicKey({ identityKey: true }));
+    await wait(250);
+    await B.forget();
+    expect(await paid).toBe('NO_ANSWER_MAYBE_SENT');
+    expect(await read).toMatch(/This pairing was removed/);
+    vi.restoreAllMocks();
+  });
+
+  it('the window that took it says nothing more: it isn’t sent again from here', async () => {
+    const { phone, A, tab } = await pairedHere(relay, { slowActions: true }, { callTimeoutMs: 8_500 });
+    mine(A);
+    const B = mine(await tab());
+    vi.spyOn(BroadcastChannel.prototype, 'postMessage').mockImplementation(function (this: BroadcastChannel, m: { t: string }) {
+      if (m.t !== 'handed') BroadcastChannelPost.call(this, m);
+    });
+    expect(await codeOf(pay(B, 'once'))).toBe('NO_ANSWER_MAYBE_SENT');
+    expect(phone.spends).toEqual(['once']);
+    expect(relay.site.length).toBe(1);
+    vi.restoreAllMocks();
+  }, 15_000);
+
+  it('the wallet ends the pairing while one waits', async () => {
+    const { phone, A } = await pairedHere(relay, { slowActions: true });
+    const paid = codeOf(pay(A));
+    await until(() => phone.ids.length === 1);
+    phone.ws!.send(JSON.stringify(await phone.sealer!.seal({ t: 'close', reason: 'x' })));
+    expect(await paid).toBe('NO_ANSWER_MAYBE_SENT');
+  });
+});
+
 describe('Tabs', () => {
   const side = (o: Partial<TabSide> = {}): TabSide => ({ connected: () => false, send: async () => 'sent', answered: () => false, free: () => {}, gone: () => {}, ...o });
   const msg: Answer = { t: 'res', id: '1', result: 1 };
@@ -199,7 +321,7 @@ describe('Tabs', () => {
     const t = new Tabs(null, side());
     expect(t.usable).toBe(false);
     expect(await t.another()).toBe(false);
-    expect(await t.hand({ id: '1', action: 'a', params: {}, waits: 1 })).toBe('no');
+    expect(await t.hand({ id: '1', action: 'a', params: {}, by: Date.now() + 1000 })).toBe('no');
   });
 
   it('a request that comes too late, or can’t be read, isn’t sent', async () => {
@@ -207,7 +329,7 @@ describe('Tabs', () => {
     const holder = new Tabs('x', side({ connected: () => true, send }));
     holder.listen(true);
     const bus = new BroadcastChannel('bwalletx-pair:x');
-    const ask = { t: 'hand', from: 'o', n: '1', id: '1', action: 'a', waits: 1 };
+    const ask = { t: 'hand', from: 'o', n: '1', id: '1', action: 'a', by: Date.now() + 9000, take: Date.now() + 9000 };
     bus.postMessage({ ...ask, text: '{}', until: Date.now() - 1 });
     bus.postMessage({ ...ask, text: '{', until: Date.now() + 1000 });
     bus.postMessage(null);

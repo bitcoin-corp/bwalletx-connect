@@ -1,0 +1,113 @@
+// @vitest-environment happy-dom
+import { createRequire } from 'node:module';
+import { PrivateKey } from '@bsv/sdk';
+import { StrictMode, createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pairBwalletX, _resetResume } from '../src/pair';
+import { BwalletXProvider, useBwalletX, type BwalletXContextValue } from '../src/react';
+import { FakeRelay } from './fake-relay';
+import { fakePhone } from './phone';
+
+// react-dom comes with next (a dev dependency here).
+const from = createRequire(createRequire(import.meta.url).resolve('next/package.json'));
+const { createRoot } = from('react-dom/client') as { createRoot(el: Element): { render(x: unknown): void; unmount(): void } };
+
+const ORIGIN = 'https://example.com';
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = async (ok: () => unknown, ms = 4000) => {
+  for (const end = Date.now() + ms; !ok(); await wait(5)) if (Date.now() > end) throw new Error('timed out waiting');
+};
+
+let relay: FakeRelay;
+let posts: string[];
+let verifying: Promise<void> | null;
+const roots: { unmount(): void }[] = [];
+beforeEach(() => {
+  _resetResume();
+  localStorage.clear();
+  relay = new FakeRelay(ORIGIN);
+  posts = [];
+  verifying = null;
+  vi.stubGlobal('WebSocket', function (url: string) { return relay.socket(url); });
+  vi.stubGlobal('fetch', async (url: string) => {
+    posts.push(url);
+    if (url === '/verify' && verifying) await verifying;
+    return new Response(JSON.stringify({ handle: 'ann' }), { headers: { 'content-type': 'application/json' } });
+  });
+});
+afterEach(() => {
+  roots.splice(0).forEach((r) => r.unmount());
+  vi.unstubAllGlobals();
+  document.body.innerHTML = '';
+});
+
+/** The provider on a page, in development mode, where every effect runs twice. */
+const page = () => {
+  const el = document.createElement('div');
+  document.body.append(el);
+  const root = createRoot(el);
+  roots.push(root);
+  const seen: { now: BwalletXContextValue } = { now: null! };
+  const See = () => ((seen.now = useBwalletX()), null);
+  root.render(createElement(StrictMode, null, createElement(BwalletXProvider, { verifyUrl: '/verify', challengeUrl: '/challenge', logoutUrl: '/logout', autoConnect: false }, createElement(See))));
+  return { seen, root };
+};
+/** The wallet has come back to this new tab. */
+const returned = async () => {
+  let phone!: ReturnType<typeof fakePhone>;
+  const root = PrivateKey.fromRandom();
+  void pairBwalletX({
+    origin: ORIGIN, returnTo: `${ORIGIN}/`, storage: null, socket: relay.socket, readHash: () => '', replaceUrl: () => {}, onCode: () => {},
+    login: { nonce: 'nonce-1234567890', expiresAt: Date.now() + 60_000 },
+    onLink: (l) => (phone = fakePhone(l, relay.socket, root, { fold: true, v2: true })),
+  }).catch(() => {});
+  await until(() => phone?.returnTo);
+  location.hash = phone.returnTo!.split('#')[1]!;
+  window.dispatchEvent(new Event('hashchange'));
+  _forgetWaiting();
+  return { phone, key: root.toPublicKey().toString() };
+};
+/** The tab that started it is another one; here both are in one process. */
+const _forgetWaiting = () => (globalThis as unknown as Record<symbol, { waiting: Set<string> }>)[Symbol.for('bwalletx.connect.return.v1')]!.waiting.clear();
+
+describe('BwalletXProvider, when the wallet comes back', () => {
+  it('connected and signed in, and the sign-in is posted once', async () => {
+    const { key, phone } = await returned();
+    const { seen } = page();
+    await until(() => seen.now?.signedIn);
+    expect(seen.now).toMatchObject({ status: 'connected', identityKey: key, handle: 'ann', walletId: 'bwalletx-pairing' });
+    expect(posts.filter((p) => p === '/verify')).toHaveLength(1);
+    expect(phone.requests).toEqual([]);
+  });
+
+  it('signed out: a provider that mounts again doesn’t bring them back, and the pairing is gone', async () => {
+    await returned();
+    const first = page();
+    await until(() => first.seen.now?.signedIn);
+    const wallet = first.seen.now.wallet!;
+    await first.seen.now.disconnect();
+    await until(() => first.seen.now.status === 'idle');
+    first.root.unmount();
+    roots.length = 0;
+    const again = page();
+    await wait(80);
+    expect(again.seen.now).toMatchObject({ status: 'idle', signedIn: false, identityKey: null, wallet: null });
+    expect(posts.filter((p) => p === '/verify')).toHaveLength(1);
+    expect(Object.keys(localStorage)).toEqual(['bwx:identityKey']); // who it was last time: a hint, not a sign-in
+    await expect(wallet.createAction({ description: 'x' })).rejects.toThrow('This pairing was removed');
+  });
+
+  it('signed out while the sign-in is on its way: they stay out, and the session it makes is ended', async () => {
+    await returned();
+    let through = () => {};
+    verifying = new Promise((r) => (through = r));
+    const { seen } = page();
+    await until(() => posts.includes('/verify'));
+    await seen.now.disconnect();
+    through();
+    await until(() => posts.filter((p) => p === '/logout').length === 2);
+    await wait(50);
+    expect(posts.lastIndexOf('/logout')).toBeGreaterThan(posts.indexOf('/verify'));
+    expect(seen.now).toMatchObject({ signedIn: false, identityKey: null, wallet: null });
+  });
+});

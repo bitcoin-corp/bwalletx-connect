@@ -20,7 +20,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { WalletInterface } from '@bsv/sdk';
-import { clearPairing, onPageWake } from './pair.js';
+import { clearPairing, endResume, onPageWake, type PairedWallet } from './pair.js';
 import { declareWalletTheme } from './theme.js';
 import { metanetOffered, warnIfNoLogout, METANET_TYPE } from './metanet.js';
 import {
@@ -546,14 +546,21 @@ export function BwalletXProvider(p: BwalletXProviderProps): ReactElement {
 
   const disconnect = useCallback(async () => {
     const c = props.current;
-    if (c.logoutUrl) await postJson(c.logoutUrl, {}).catch(() => {});
-    if (state.walletId === 'bwalletx-pairing') await clearPairing();
+    const out = async () => (c.logoutUrl ? await postJson(c.logoutUrl, {}).catch(() => {}) : undefined);
+    // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
+    void endResume().then((posted) => (posted ? out() : undefined));
+    await out();
+    if (state.walletId === 'bwalletx-pairing') {
+      await clearPairing();
+      // Tells the wallet, and every other tab. Not waited for: they are signed out here now.
+      void (state.wallet as PairedWallet | null)?.forget?.().catch(() => {});
+    }
     // A Disconnect means "don't connect me automatically": the remembered wallet goes too.
     if (c.rememberChoice !== false) forgetWalletChoice();
     silentRun.current++;
     payer.current = null;
     setState({ ...empty, metanetOffered: metanetOffered() });
-  }, [state.walletId]);
+  }, [state.walletId, state.wallet]);
 
   const switchToBwalletX = useCallback(() => connect({ bwalletx: true }), [connect]);
   const connectMetanet = useCallback(() => connect({ metanet: true }), [connect]);

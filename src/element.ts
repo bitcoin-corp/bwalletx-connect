@@ -79,7 +79,7 @@ import { AccessError } from './access.js';
 import { keepBundled } from './runtime.js';
 import { accountLabel, avatarUrlFor, copyText, lookupPaymail, rememberIdentity, rememberedIdentity, signInErrorText } from './account.js';
 import { openForSignIn, runSilentMetanet } from './connect-flow.js';
-import { hasReturnFragment, onPageWake, resumeConnect } from './pair.js';
+import { endResume, hasReturnFragment, onPageWake, resumeConnect } from './pair.js';
 import {
   metanetOffered, metanetOption, rememberKnownIdentityKey, silentAttemptUsed, METANET_LABEL, METANET_NOTE, METANET_REMEMBERED_NOTE,
   METANET_OPTION_ID, METANET_TYPE, NOT_YOU_LABEL, warnIfNoLogout,
@@ -668,7 +668,10 @@ function createClass(): CustomElementConstructor {
       if (!this.#emit('bwalletx-disconnect', { element: this, account: this.account }, true)) return;
       if (this.#controlled) return;
       const url = this.#attr('logout-url');
-      if (url) await fetch(url, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined);
+      const out = async () => (url ? await fetch(url, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined) : undefined);
+      // A sign-in that is being posted at this very moment makes a session after this: that is ended too.
+      void endResume().then((posted) => (posted ? out() : undefined));
+      await out();
       // A Disconnect means "don't connect me automatically": the remembered wallet goes too (0.6.0).
       if (this.#remember) forgetWalletChoice();
       this.#signedType = null;

@@ -1,0 +1,486 @@
+// @vitest-environment happy-dom
+import { PrivateKey } from '@bsv/sdk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureConnect, _resetHostedRuntime } from '../src/runtime';
+import { chooseWallet, pairingModal } from '../src/modal';
+import { clearPairing, endResume, hasReturnFragment, pairBwalletX, resumeConnect, restorePairing, _resetResume, type PairStorage } from '../src/pair';
+import { signInAndVerify, signInWithBwalletX } from '../src/signin';
+import { createChallenge, memoryStore, verifySignIn } from '../src/server';
+import { pairingOption } from '../src/wallets';
+import { signInErrorText } from '../src/account';
+import { promptWhile, PROMPT_AFTER_MS, type WaitingRequest } from '../src/open-prompt';
+import { FakeRelay } from './fake-relay';
+import { fakePhone, type FakePhoneOptions } from './phone';
+
+const ORIGIN = 'https://example.com';
+const PAGE = `${ORIGIN}/room`;
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1';
+const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = async (ok: () => unknown, ms = 4000) => {
+  for (const end = Date.now() + ms; !ok(); await wait(5)) if (Date.now() > end) throw new Error('timed out waiting');
+};
+const memory = () => {
+  const m = new Map<string, string>();
+  const storage: PairStorage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
+  return { m, storage };
+};
+const on = (ua: string) => vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
+const framed = () => vi.spyOn(window, 'parent', 'get').mockReturnValue({} as Window & typeof globalThis);
+const link = () => document.querySelector('[data-bwalletx-open]')?.shadowRoot?.querySelector('a') ?? null;
+
+beforeEach(() => {
+  _resetResume();
+  _resetHostedRuntime();
+  localStorage.clear();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  document.body.innerHTML = '';
+});
+
+/** One phone: the site's first tab pairs, the wallet signs with Connect and says where it would go back to. */
+const samePhone = (o: { login?: { nonce: string; expiresAt: number }; phone?: FakePhoneOptions; storage?: PairStorage; returns?: PairStorage; hash?: 'real' } = {}) => {
+  const relay = new FakeRelay(ORIGIN);
+  const root = PrivateKey.fromRandom();
+  const s = { relay, root, returns: o.returns ?? memory().storage, storage: o.storage ?? memory().storage, phone: null as unknown as ReturnType<typeof fakePhone> };
+  const paired = pairBwalletX({
+    origin: ORIGIN, returnTo: PAGE, storage: s.storage, returnStorage: s.returns, socket: relay.socket, callTimeoutMs: 800, returnWaitMs: 5000, login: o.login,
+    ...(o.hash !== 'real' && { readHash: () => '', replaceUrl: () => {} }), onCode: () => {},
+    onLink: (l) => (s.phone = fakePhone(l, relay.socket, root, { fold: true, v2: true, ...o.phone })),
+  });
+  paired.catch(() => {});
+  return { ...s, paired, get phone() { return s.phone; } };
+};
+const LOGIN = () => ({ nonce: 'nonce-1234567890', expiresAt: Date.now() + 60_000 });
+const back = (s: ReturnType<typeof samePhone>) => ({
+  hash: s.phone.returnTo!.slice(s.phone.returnTo!.indexOf('#')), href: s.phone.returnTo!, returnStorage: s.returns, storage: s.storage, socket: s.relay.socket, replaceUrl: () => {}, callTimeoutMs: 800,
+});
+
+describe('inside a frame on a phone', () => {
+  for (const [what, ua] of [['iPhone', IPHONE], ['Android', ANDROID]] as const) {
+    it(`${what}: refused before anything is shown, and says where to run`, async () => {
+      on(ua);
+      framed();
+      const socket = vi.fn();
+      const onLink = vi.fn();
+      const e = await pairBwalletX({ ...pairingModal(), origin: ORIGIN, socket, onLink }).catch((x: Error) => x);
+      expect(e).toMatchObject({ code: 'TOP_PAGE_NEEDED', message: expect.stringContaining('top page') });
+      await expect(chooseWallet([pairingOption(() => pairingModal())])).rejects.toMatchObject({ code: 'TOP_PAGE_NEEDED' });
+      expect(document.querySelector('.bwx-ov')).toBeNull();
+      expect(socket).not.toHaveBeenCalled();
+      expect(onLink).not.toHaveBeenCalled();
+      expect(signInErrorText(e)).toMatch(/Open this page on its own/);
+    });
+  }
+
+  it('a QR for another device is as before, also there; and so is a computer', async () => {
+    framed();
+    on(IPHONE);
+    expect(pairingModal({ mode: 'qr' }).returnTo).toBeUndefined();
+    const relay = new FakeRelay(ORIGIN);
+    await expect(pairBwalletX({ origin: ORIGIN, storage: null, socket: relay.socket, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, PrivateKey.fromRandom()) })).resolves.toBeTruthy();
+  });
+
+  it('another wallet that is there can still be chosen; the ways that can’t work aren’t offered', async () => {
+    on(IPHONE);
+    framed();
+    const other = { id: 'x', name: 'Other', kind: 'brc100' as const, isBwalletX: false, substrate: 'injected' as const, connect: vi.fn() };
+    const picked = chooseWallet([pairingOption(() => pairingModal()), other as never], { showOthers: true });
+    expect(document.querySelector('[data-way="app"]')).toBeNull();
+    (document.querySelector('[data-wallet="x"]') as HTMLElement).click();
+    expect((await picked)?.id).toBe('x');
+  });
+});
+
+describe('the link', () => {
+  it('is given out only once the channel is open; until then the card says that it’s coming', async () => {
+    const relay = new FakeRelay(ORIGIN);
+    const seen: string[] = [];
+    const modal = pairingModal({ mode: 'qr' });
+    let open = () => {};
+    const socket = (url: string) => {
+      const s = relay.socket(url);
+      open = () => seen.push(`channel ${s.readyState}`);
+      return s;
+    };
+    const paired = pairBwalletX({
+      ...modal, origin: ORIGIN, storage: null, socket, onCode: () => {},
+      onStart: () => { modal.onStart!(); seen.push(document.querySelector('.bwx-box')!.textContent!); },
+      onLink: (l) => { open(); modal.onLink(l); void fakePhone(l, relay.socket, PrivateKey.fromRandom()); },
+    });
+    await paired;
+    expect(seen[0]).toMatch(/One moment/);
+    expect(seen[0]).toMatch(/Cancel/);
+    expect(seen[1]).toBe('channel 1');
+    expect(document.querySelector('.bwx-qr svg')).toBeTruthy();
+    modal.close();
+  });
+
+  it('a first connection that fails is tried again before the person is told', async () => {
+    const relay = new FakeRelay(ORIGIN);
+    relay.refuse = true;
+    setTimeout(() => (relay.refuse = false), 200);
+    const paired = pairBwalletX({ origin: ORIGIN, storage: null, socket: relay.socket, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, PrivateKey.fromRandom()) });
+    await expect(paired).resolves.toBeTruthy();
+    // It never opened, so the try that does still has to name the wallet's claim.
+    expect(relay.urls.filter((u) => u.includes('role=site')).every((u) => u.includes('wc='))).toBe(true);
+    relay.refuse = true;
+    const onLink = vi.fn();
+    await expect(pairBwalletX({ origin: ORIGIN, storage: null, socket: relay.socket, onCode: () => {}, onLink })).rejects.toThrow('Could not reach');
+    expect(onLink).not.toHaveBeenCalled();
+  });
+
+  it('cancelled while it opens: over, and no link', async () => {
+    const modal = pairingModal();
+    const onLink = vi.fn();
+    const p = pairBwalletX({ ...modal, origin: ORIGIN, storage: null, socket: () => ({ readyState: 0, onopen: null, onmessage: null, onerror: null, onclose: null, send() {}, close() {} }), onLink });
+    await until(() => document.querySelector('.bwx-box button'));
+    (document.querySelector('.bwx-box button') as HTMLElement).click();
+    await expect(p).rejects.toThrow('cancelled');
+    expect(onLink).not.toHaveBeenCalled();
+    expect(document.querySelector('.bwx-ov')).toBeNull();
+  });
+});
+
+describe('resumeConnect', () => {
+  it('nothing to resume: null at once, however often, and nothing is touched', async () => {
+    const socket = vi.fn();
+    const verify = vi.fn();
+    for (let i = 0; i < 3; i++) expect(await resumeConnect({ socket, verify })).toBeNull();
+    for (const hash of ['#', '#bwx=ok', '#bwx=ok&rid=short', '#other', '#bwx=ok&rid=AAAAAAAAAAAAAAAAAAAAAA']) expect(await resumeConnect({ hash, socket, verify, replaceUrl: () => {} })).toBeNull();
+    expect(socket).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('a new tab at the root: connected, signed in once, and on to the page they started on', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    const verify = vi.fn(async () => ({ handle: 'ann' }));
+    const navigate = vi.fn();
+    const o = { ...back(s), verify, navigate };
+    const [a, b] = await Promise.all([resumeConnect(o), resumeConnect(o)]);
+    const c = await resumeConnect(o);
+    expect(a).toMatchObject({ identityKey: s.root.toPublicKey().toString(), page: PAGE, verified: { handle: 'ann' } });
+    expect(b!.wallet).toBe(a!.wallet);
+    expect(c!.wallet).toBe(a!.wallet);
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(verify).toHaveBeenCalledWith(expect.objectContaining({ identityKey: a!.identityKey, nonce: 'nonce-1234567890' }));
+    await until(() => navigate.mock.calls.length);
+    expect(navigate).toHaveBeenCalledWith(PAGE);
+    // Connected, and usable straight away.
+    expect(s.phone.requests).toEqual([]);
+    await expect(a!.wallet.createAction({ description: 'x' })).resolves.toBeTruthy();
+  });
+
+  it('refused by the site: said to whoever asked, and they stay on this page', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    const navigate = vi.fn();
+    const o = { ...back(s), navigate, verify: () => Promise.reject(new Error('no')) };
+    await expect(resumeConnect(o)).rejects.toThrow('no');
+    await expect(resumeConnect(o)).rejects.toThrow('no');
+    await wait(20);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('the button took the return without a route to post it to; the site’s own call still posts it', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    await resumeConnect({ ...back(s), goBack: false });
+    const verify = vi.fn(async () => 1);
+    expect((await resumeConnect({ verify, goBack: false }))?.verified).toBe(1);
+    expect(verify).toHaveBeenCalledTimes(1);
+  });
+
+  it('the connection drops while it finishes: tried again, not given up', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    let n = 0;
+    const socket = (url: string) => {
+      if (n++ < 2) s.relay.refuse = true;
+      const x = s.relay.socket(url);
+      s.relay.refuse = false;
+      return x;
+    };
+    await expect(resumeConnect({ ...back(s), socket, goBack: false })).resolves.toMatchObject({ identityKey: s.root.toPublicKey().toString() });
+    expect(n).toBe(3);
+  });
+
+  it('there was something to finish, and the wallet can’t be reached: says so', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    s.relay.refuse = true;
+    await expect(resumeConnect({ ...back(s), waitMs: 100 })).rejects.toMatchObject({ code: 'RETURN_UNFINISHED' });
+  });
+
+  it('the wallet came back to the very tab that waits: that one finishes it', async () => {
+    const s = samePhone({ login: LOGIN(), phone: { manual: true }, hash: 'real' });
+    await until(() => s.phone?.sealer);
+    void s.phone.connect();
+    await until(() => s.phone.returnTo);
+    location.hash = s.phone.returnTo!.split('#')[1]!;
+    window.dispatchEvent(new Event('hashchange'));
+    expect(location.hash).toBe('');
+    expect(await resumeConnect({ socket: s.relay.socket })).toBeNull();
+    expect((await s.paired).signedIn?.identityKey).toBe(s.root.toPublicKey().toString());
+    expect(hasReturnFragment()).toBe(false);
+  });
+});
+
+describe('signed out', () => {
+  it('what was finished for them isn’t handed out again, and its connection is closed', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    const verify = vi.fn(async () => 1);
+    const r = (await resumeConnect({ ...back(s), verify, goBack: false }))!;
+    expect(r.signIn).toBeTruthy();
+    await clearPairing({ storage: s.storage });
+    expect(await resumeConnect({ verify, goBack: false })).toBeNull();
+    expect(await resumeConnect({ ...back(s), verify, goBack: false })).toBeNull();
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(await restorePairing({ storage: s.storage })).toBeNull();
+  });
+
+  it('…while the sign-in was being posted: nobody is signed in by it, and it is known when to end its session', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    let posted = () => {};
+    const navigate = vi.fn();
+    const r = resumeConnect({ ...back(s), navigate, verify: () => new Promise<void>((ok) => (posted = ok)) });
+    await until(() => posted.toString() !== '() => {}');
+    let through: boolean | null = null;
+    void endResume().then((x) => (through = x));
+    await wait(20);
+    expect(through).toBeNull();
+    posted();
+    expect(await r).toBeNull();
+    await until(() => through !== null);
+    expect(through).toBe(true);
+    await wait(20);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(await endResume()).toBe(false);
+  });
+
+  it('…while the wallet was still being asked: the pairing isn’t stored', async () => {
+    const s = samePhone({ login: LOGIN() });
+    await until(() => s.phone?.returnTo);
+    const { m, storage } = memory();
+    const r = resumeConnect({ ...back(s), storage, goBack: false });
+    await endResume();
+    expect(await r).toBeNull();
+    await wait(50);
+    expect(m.size).toBe(0);
+  });
+
+  it('a wallet that is still held can’t write the pairing back', async () => {
+    const s = samePhone();
+    const w = await s.paired;
+    await clearPairing({ storage: s.storage });
+    await w.createAction({ description: 'x' });
+    expect(await restorePairing({ storage: s.storage })).toBeNull();
+  });
+
+  it('forgetting an old pairing leaves the newer one that is stored', async () => {
+    const { m, storage } = memory();
+    const old = await samePhone({ storage }).paired;
+    await wait(5);
+    await samePhone({ storage }).paired;
+    const now = [...m.values()][0];
+    await old.forget();
+    expect([...m.values()][0]).toBe(now);
+  });
+});
+
+describe('what the wallet can say, it says with Connect', () => {
+  it('a plain connect on a phone brings the identity key too, so nothing is asked of a wallet that is in the background', async () => {
+    const s = samePhone();
+    await until(() => s.phone?.returnTo);
+    const r = (await resumeConnect({ ...back(s), goBack: false }))!;
+    expect(r.signIn).toBeNull(); // no sign-in was asked for, so none is reported
+    expect(r.wallet.signedIn).toBeUndefined();
+    expect(r.identityKey).toBe(s.root.toPublicKey().toString());
+    for (let i = 0; i < 2; i++) expect((await r.wallet.getPublicKey({ identityKey: true })).publicKey).toBe(r.identityKey);
+    expect(s.phone.requests).toEqual([]);
+  });
+
+  it('the first tab was asleep, or awake and done already: the new one is connected either way, once', async () => {
+    for (const asleep of [true, false]) {
+      _resetResume();
+      const s = samePhone({ phone: { manual: true } });
+      await until(() => s.phone?.sealer);
+      if (asleep) s.relay.kill([...s.relay.channels.keys()][0]!, 'site');
+      await s.phone.connect();
+      if (!asleep) await s.paired;
+      const r = await resumeConnect({ ...back(s), goBack: false });
+      expect(r?.identityKey).toBe(s.root.toPublicKey().toString());
+      expect(r?.page).toBe(PAGE);
+      await expect(r!.wallet.createAction({ description: 'x' })).resolves.toBeTruthy();
+      _resetResume();
+      expect(await resumeConnect({ ...back(s), goBack: false })).toBeNull(); // the same return again: nothing
+    }
+  });
+
+  it('a return from another wallet than the one that is paired joins nothing', async () => {
+    const s = samePhone();
+    await until(() => s.phone?.returnTo);
+    await s.paired;
+    const b = back(s);
+    const other = PrivateKey.fromRandom().toPublicKey().toString();
+    expect(await resumeConnect({ ...b, hash: b.hash.replace(/wk=[0-9a-f]+/, `wk=${other}`), goBack: false })).toBeNull();
+  });
+
+  it('…and the tab that waited doesn’t wait for a return that only brings that', async () => {
+    const s = samePhone();
+    const from = Date.now();
+    const w = await s.paired;
+    expect(Date.now() - from).toBeLessThan(250);
+    expect(w.signedIn).toBeUndefined();
+  });
+
+  it('an older wallet that knows nothing of it: as before', async () => {
+    const s = samePhone({ phone: { fold: false } });
+    const w = await s.paired;
+    expect((await w.getPublicKey({ identityKey: true })).publicKey).toBe(s.root.toPublicKey().toString());
+    expect(s.phone.requests).toEqual(['getPublicKey']);
+  });
+
+  const signIn = async (touch: boolean, stored = false) => {
+    const relay = new FakeRelay(ORIGIN);
+    const store = memoryStore({ quiet: true });
+    const { storage } = memory();
+    const root = PrivateKey.fromRandom();
+    const challenge = vi.fn((identityKey?: string) => createChallenge({ origin: ORIGIN, identityKey, store }));
+    let phone!: ReturnType<typeof fakePhone>;
+    const links: string[] = [];
+    let hash = '';
+    const pairing = {
+      origin: ORIGIN, storage, returnStorage: memory().storage, socket: relay.socket, callTimeoutMs: 1500, onCode: () => {}, replaceUrl: () => {}, readHash: () => hash,
+      onWake: (fn: () => void) => { const t = setInterval(() => phone?.returnTo && ((hash = phone.returnTo.slice(phone.returnTo.indexOf('#'))), fn()), 20); return () => clearInterval(t); },
+      ...(touch && { returnTo: PAGE }),
+      onLink: (l: string) => { links.push(l); hash = ''; phone = fakePhone(l, relay.socket, root, { fold: true, v2: true }); },
+    };
+    const go = () => signInAndVerify({ challenge, discoverMs: 10, pairing, verify: async (r) => ({ ok: await verifySignIn({ origin: ORIGIN, store, ...r }) }) });
+    if (stored) await go();
+    const at = phone?.requests.length ?? 0;
+    const r = await go();
+    expect(r.verified.ok).toBe(root.toPublicKey().toString());
+    return { asked: phone.requests.slice(stored && !touch ? at : 0), links, challenges: challenge.mock.calls.length };
+  };
+  it('signInWithBwalletX on a phone: one approval, one challenge, and no request after it', async () => {
+    expect(await signIn(true)).toMatchObject({ asked: [], challenges: 1 });
+  });
+  it('…again with a pairing stored: a fresh link, which opens the wallet; not a request it can’t show', async () => {
+    const r = await signIn(true, true);
+    expect(r.asked).toEqual([]);
+    expect(r.links).toHaveLength(2);
+  });
+  it('…on a computer the stored pairing is used, as before', async () => {
+    const r = await signIn(false, true);
+    expect(r.links).toHaveLength(1);
+    expect(r.asked).toContain('createSignature');
+  });
+  it('a server that wants the key first: the old order', async () => {
+    const relay = new FakeRelay(ORIGIN);
+    const store = memoryStore({ quiet: true });
+    let phone!: ReturnType<typeof fakePhone>;
+    const r = await signInWithBwalletX({
+      discoverMs: 10,
+      challenge: async (key) => { if (!key) throw new Error('identityKey must be a compressed public key (66 hex chars)'); return createChallenge({ origin: ORIGIN, identityKey: key, store }); },
+      pairing: { origin: ORIGIN, storage: null, socket: relay.socket, onCode: () => {}, onLink: (l) => (phone = fakePhone(l, relay.socket, PrivateKey.fromRandom())) },
+    });
+    expect(await verifySignIn({ origin: ORIGIN, store, ...r })).toBe(r.identityKey);
+    expect(phone.requests).toEqual(['getPublicKey', 'createSignature']);
+  });
+});
+
+describe('“Open bWalletX” while a request waits', () => {
+  const connected = async (openPrompt?: false | ((w: WaitingRequest) => () => void)) => {
+    const s = samePhone({ phone: { slowActions: true } });
+    await s.paired;
+    return { s, w: (await restorePairing({ storage: s.storage, socket: s.relay.socket, callTimeoutMs: 5000, openPrompt }))! };
+  };
+  const done = async (s: ReturnType<typeof samePhone>) => s.phone.ws!.send(JSON.stringify(await s.phone.sealer!.seal({ t: 'res', id: s.phone.ids.at(-1)!, result: { txid: 'ok' } })));
+
+  it('is shown when the answer takes a moment, and goes away with it', async () => {
+    const { s, w } = await connected();
+    const paid = w.createAction({ description: 'x' });
+    await wait(PROMPT_AFTER_MS / 2);
+    expect(link()).toBeNull();
+    await until(link);
+    expect(link()!.getAttribute('href')).toBe('bwalletx://open');
+    expect(link()!.textContent).toBe('Open bWalletX');
+    void w.createAction({ description: 'y' }).catch(() => {});
+    await wait(PROMPT_AFTER_MS + 50);
+    expect(document.querySelectorAll('[data-bwalletx-open]')).toHaveLength(1);
+    await s.phone.ws!.send(JSON.stringify(await s.phone.sealer!.seal({ t: 'res', id: s.phone.ids[0]!, result: { txid: 'ok' } })));
+    await paid;
+    expect(link()).toBeTruthy(); // the second one still waits
+    await done(s);
+    await until(() => !link());
+  });
+
+  it('a quick answer shows nothing', async () => {
+    const { w } = await connected();
+    await w.getPublicKey({ protocolID: [1, 'a test'], keyID: '1' });
+    await wait(PROMPT_AFTER_MS + 50);
+    expect(link()).toBeNull();
+  });
+
+  it('off, or the site’s own: here, or for the whole page', async () => {
+    const off = await connected(false);
+    void off.w.createAction({ description: 'x' }).catch(() => {});
+    const over = vi.fn();
+    const own = vi.fn((_w: WaitingRequest) => over);
+    const mine = await connected(own);
+    const paid = mine.w.createAction({ description: 'x' });
+    await until(() => own.mock.calls.length);
+    expect(own).toHaveBeenCalledWith({ href: 'bwalletx://open', label: 'Open bWalletX', action: 'createAction' });
+    expect(over).not.toHaveBeenCalled();
+    await done(mine.s);
+    await paid;
+    await until(() => over.mock.calls.length);
+    configureConnect({ openPrompt: false });
+    const page = await connected();
+    void page.w.createAction({ description: 'x' }).catch(() => {});
+    await wait(PROMPT_AFTER_MS + 50);
+    expect(link()).toBeNull();
+  });
+
+  it('a wallet on another device: nothing here to open', async () => {
+    const relay = new FakeRelay(ORIGIN);
+    const w = await pairBwalletX({ origin: ORIGIN, storage: null, socket: relay.socket, callTimeoutMs: 5000, onCode: () => {}, onLink: (l) => void fakePhone(l, relay.socket, PrivateKey.fromRandom(), { slowActions: true }) });
+    void w.createAction({ description: 'x' }).catch(() => {});
+    await wait(PROMPT_AFTER_MS + 50);
+    expect(link()).toBeNull();
+  });
+
+  it('the web wallet on this phone: that is what it opens', async () => {
+    let end = () => {};
+    promptWhile(new Promise<void>((r) => (end = r)), 'web', 'createAction');
+    await until(link);
+    expect(link()!.href).toBe('https://web.bwalletx.com/');
+    expect(link()!.target).toBe('_blank');
+    end();
+    await until(() => !link());
+  });
+
+  it('the pairing card says which wallet was opened, and that is remembered', async () => {
+    on(IPHONE);
+    const modal = pairingModal();
+    const relay = new FakeRelay(ORIGIN);
+    const { m, storage } = memory();
+    const paired = pairBwalletX({
+      ...modal, origin: ORIGIN, returnTo: PAGE, storage, socket: relay.socket,
+      onLink: (l) => {
+        modal.onLink(l);
+        const web = Array.from(document.querySelectorAll('.bwx-box a') as unknown as ArrayLike<HTMLAnchorElement>).find((a) => a.href.startsWith('https://web.'))!;
+        web.addEventListener('click', (e) => e.preventDefault());
+        web.click();
+        void fakePhone(l, relay.socket, PrivateKey.fromRandom());
+      },
+    });
+    await paired;
+    expect(JSON.parse([...m.values()][0]!).sd).toBe('web');
+  });
+});

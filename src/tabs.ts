@@ -18,11 +18,14 @@ export interface Handed {
   action: string;
   params: unknown;
   until: number;
-  /** How long the asker waits for its answer, ms. */
-  waits: number;
+  /** When the asker gives the call up. */
+  by: number;
 }
-/** 'busy': connected, and can't send it yet. 'no': nobody took it. */
-export type HandOver = 'sent' | 'busy' | 'no';
+/**
+ * 'busy': connected, and couldn't send it. 'no': nobody took it. Neither has sent it, and neither will.
+ * 'unknown': it was taken, and nothing was heard after that: it may have been sent.
+ */
+export type HandOver = 'sent' | 'busy' | 'no' | 'unknown';
 
 export interface TabSide {
   /** This tab holds the connection. */
@@ -40,7 +43,8 @@ export interface TabSide {
 type Msg =
   | { t: 'who'; from: string; n: string }
   | { t: 'here'; n: string }
-  | { t: 'hand'; from: string; n: string; id: string; action: string; text: string; until: number; waits: number }
+  | { t: 'hand'; from: string; n: string; id: string; action: string; text: string; take: number; until: number; by: number }
+  | { t: 'took'; n: string }
   | { t: 'handed'; n: string; how: 'sent' | 'busy' }
   | { t: 'res'; msg: Answer }
   | { t: 'got'; id: string }
@@ -52,15 +56,19 @@ type Msg =
 export const WHO_MS = 150;
 /** How long the connected tab has to send what it was handed. */
 export const HAND_MS = 6_000;
+/** It takes it at once or not at all: a tab that wakes up later leaves it, as the asker has gone on. */
+const TAKE_MS = 400;
 /** An answer nobody has taken yet is kept this long: the tab that asked may be asleep. */
 const KEEP_MS = 10 * 60_000;
 const KEEP_MAX = 50;
+
+type Heard = 'here' | 'took' | 'sent' | 'busy';
 
 export class Tabs {
   private bus: BroadcastChannel | null = null;
   private readonly me = Math.random().toString(36).slice(2);
   private n = 0;
-  private asked = new Map<string, (how: 'here' | 'sent' | 'busy') => void>();
+  private asked = new Map<string, (how: Heard) => void>();
   private kept = new Map<string, { msg: Answer; timer: ReturnType<typeof setTimeout> }>();
   private looking: Promise<boolean> | null = null;
   private wanted = false;
@@ -112,16 +120,18 @@ export class Tabs {
     if (m.t === 'who') {
       if (this.side.connected()) this.say({ t: 'here', n: m.n });
     } else if (m.t === 'here') this.asked.get(m.n)?.('here');
+    else if (m.t === 'took') this.asked.get(m.n)?.('took');
     else if (m.t === 'handed') this.asked.get(m.n)?.(m.how);
     else if (m.t === 'hand') {
-      if (!this.side.connected() || Date.now() > m.until) return;
+      if (!this.side.connected() || Date.now() > Math.min(m.take, m.until)) return;
       let params: unknown;
       try {
         params = JSON.parse(m.text);
       } catch {
         return;
       }
-      void this.side.send({ id: m.id, action: m.action, params, until: m.until, waits: m.waits }).then(
+      this.say({ t: 'took', n: m.n });
+      void this.side.send({ id: m.id, action: m.action, params, until: m.until, by: m.by }).then(
         (how) => this.say({ t: 'handed', n: m.n, how }),
         () => this.say({ t: 'handed', n: m.n, how: 'busy' }),
       );
@@ -137,18 +147,25 @@ export class Tabs {
     else if (m.t === 'gone') this.side.gone();
   }
 
-  private ask(m: (n: string) => Msg, ms: number): Promise<'here' | 'sent' | 'busy' | null> {
+  /** `ms`: how long for a first word; `then`: how much longer once it was taken. */
+  private ask(m: (n: string) => Msg, ms: number, then = 0): Promise<Heard | null> {
     if (!this.open()) return Promise.resolve(null);
     const n = `${this.me}-${++this.n}`;
     return new Promise((resolve) => {
-      const done = (how: 'here' | 'sent' | 'busy' | null) => {
+      let last: Heard | null = null;
+      const done = () => {
         clearTimeout(timer);
         this.asked.delete(n);
-        resolve(how);
+        resolve(last);
         this.listen(this.wanted);
       };
-      const timer = setTimeout(() => done(null), ms);
-      this.asked.set(n, done);
+      let timer = setTimeout(done, ms);
+      this.asked.set(n, (how) => {
+        last = how;
+        if (how !== 'took') return done();
+        clearTimeout(timer);
+        timer = setTimeout(done, then);
+      });
       this.say(m(n));
     });
   }
@@ -161,14 +178,19 @@ export class Tabs {
   }
 
   /**
-   * Ask the connected tab to send this. The id stays the same whoever sends it, and the wallet runs an id once: so a tab
-   * that didn't hear 'sent' in time may send it itself.
+   * Ask the connected tab to send this: before `by`, when the call ends here, and soon. Whoever took it either says what
+   * became of it, or it isn't known.
    */
   async hand(r: Omit<Handed, 'until'>): Promise<HandOver> {
-    const until = Date.now() + HAND_MS;
+    const now = Date.now();
+    const until = Math.min(now + HAND_MS, r.by);
     const text = JSON.stringify(r.params ?? {});
-    const how = await this.ask((n) => ({ t: 'hand', from: this.me, n, id: r.id, action: r.action, text, until, waits: r.waits }), HAND_MS + 500);
-    return how === 'sent' || how === 'busy' ? how : 'no';
+    const how = await this.ask(
+      (n) => ({ t: 'hand', from: this.me, n, id: r.id, action: r.action, text, take: now + TAKE_MS, until, by: r.by }),
+      TAKE_MS + 200,
+      Math.max(0, until - now) + 500,
+    );
+    return how === 'sent' || how === 'busy' ? how : how === 'took' ? 'unknown' : 'no';
   }
 
   /** An answer for a call this tab didn't make: hand it over, and keep it until it is taken. */
