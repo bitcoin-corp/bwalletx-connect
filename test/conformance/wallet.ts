@@ -12,10 +12,15 @@ export function pairLinkOf(href: string): string {
   return `https://www.bwallet.space/pair?${url.searchParams}`;
 }
 
-// ProtoWallet is keys only. A real bWalletX also says whether it is unlocked.
-Object.assign(ProtoWallet.prototype, { isAuthenticated: async () => ({ authenticated: true }), waitForAuthentication: async () => ({ authenticated: true }) });
+// ProtoWallet is keys only. A real bWalletX also says whether it is unlocked, and what it holds: here, nothing.
+Object.assign(ProtoWallet.prototype, {
+  isAuthenticated: async () => ({ authenticated: true }),
+  waitForAuthentication: async () => ({ authenticated: true }),
+  listOutputs: async () => ({ totalOutputs: 0, outputs: [] }),
+  listActions: async () => ({ totalActions: 0, actions: [] }),
+});
 
-const FREE = ['isAuthenticated', 'waitForAuthentication', 'getPublicKey', 'createSignature', 'verifySignature', 'encrypt', 'decrypt', 'createHmac', 'verifyHmac'];
+const FREE = ['listOutputs', 'listActions', 'isAuthenticated', 'waitForAuthentication', 'getPublicKey', 'createSignature', 'verifySignature', 'encrypt', 'decrypt', 'createHmac', 'verifyHmac'];
 /** Everything a site asked for that these wallets don't do. A payment here fails the test (site.test.ts). */
 export const refused: string[] = [];
 /**
