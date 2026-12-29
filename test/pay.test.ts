@@ -103,7 +103,7 @@ describe('pay', () => {
     });
 
     it('any other code is no refusal, even with the words of one', async () => {
-      for (const code of ['ERR_INTERNAL', 'ERR_BROADCAST', 5, -32603, 'ABORT_ERR', 20])
+      for (const code of ['ERR_INTERNAL', 'ERR_WALLET_UNAVAILABLE', 'ERR_BROADCAST', 5, -32603, 'ABORT_ERR', 20])
         for (const words of ['User denied the request', 'Permission denied.', 'The operation was aborted', 'insufficient funds'])
           expect([code, words, await fails(coded(words, code))]).toEqual([code, words, ['WALLET_ERROR', true]]);
     });
