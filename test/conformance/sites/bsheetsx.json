@@ -1,0 +1,5 @@
+{
+  "url": "https://bsheetsx.com/app",
+  "connect": "#wal:not(.yes)",
+  "connected": "#wal.yes"
+}

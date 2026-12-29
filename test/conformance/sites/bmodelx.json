@@ -1,0 +1,6 @@
+{
+  "url": "https://bmodelx.com/",
+  "connect": ".bwxc:not(.on)",
+  "connected": ".bwxc.on",
+  "disconnect": ".bwxc.on"
+}

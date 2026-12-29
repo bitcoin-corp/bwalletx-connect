@@ -7,7 +7,7 @@ over the real relay.
 pnpm test:site test/conformance/sites/bwriterx.json
 ```
 
-It uses throwaway keys, refuses every payment and any signature that isn't a sign-in, fails if the site asks for a payment, opens one browser and stops itself within 5 minutes. A site
+It uses throwaway keys, refuses every payment and any signature that isn't a sign-in, fails if the site asks for a payment, answers a site that looks up what the wallet holds or has done (`listOutputs`, `listActions`) with an empty list, opens one browser and stops itself within 5 minutes. A site
 with accounts will see a few sign-ins from new keys. Use `CHROME=/path/to/chrome` to pick the browser.
 
 ## Describe a site
